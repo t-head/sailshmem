@@ -1,0 +1,38 @@
+/*
+ * Copyright (c) 2017-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+ * SPDX-FileCopyrightText: Modifications Copyright (c) 2026 T-Head (Shanghai) Semiconductor Co., Ltd. All rights reserved.
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+#include "reducescatter.h"
+#include <hggc_runtime.h>                    // for hggcStreamSynchronize
+#include <stddef.h>                          // for size_t
+#include "device_host/nvshmem_common.cuh"    // for RDXN_OPS_max, RDXN_OPS...
+#include "device_host/nvshmem_types.h"       // for nvshmem_team_t
+#include "host/nvshmem_coll_api.h"           // for nvshmem_char_max_reduce
+#include "internal/host/nvshmem_internal.h"  // for nvshmemi_state, nvshme...
+#include "internal/host/nvshmemi_types.h"    // for nvshmemi_state
+#include "internal/host/nvshmem_hgtx.hpp"    // for hgtx_cond_range, HGTX_...
+#include "internal/host/util.h"              // for HGGC_RUNTIME_CHECK
+
+#define DEFN_NVSHMEM_TYPENAME_OP_REDUCESCATTER(TYPENAME, TYPE, OP)                         \
+    int nvshmem_##TYPENAME##_##OP##_reducescatter(nvshmem_team_t team, TYPE *dest,         \
+                                                  const TYPE *source, size_t nreduce) {    \
+        HGTX_FUNC_RANGE_IN_GROUP(COLL);                                                    \
+        NVSHMEMI_CHECK_INIT_STATUS();                                                      \
+        NVSHMEM_API_NOT_SUPPORTED_WITH_LIMITED_MPG_RUNS();                                 \
+        nvshmemi_reducescatter_on_stream<TYPE, RDXN_OPS_##OP>(team, dest, source, nreduce, \
+                                                              nvshmemi_state->my_stream);  \
+        HGGC_RUNTIME_CHECK(hggcStreamSynchronize(nvshmemi_state->my_stream));              \
+        return 0;                                                                          \
+    }
+
+NVSHMEMI_REPT_FOR_BITWISE_REDUCE_TYPES(DEFN_NVSHMEM_TYPENAME_OP_REDUCESCATTER, and)
+NVSHMEMI_REPT_FOR_BITWISE_REDUCE_TYPES(DEFN_NVSHMEM_TYPENAME_OP_REDUCESCATTER, or)
+NVSHMEMI_REPT_FOR_BITWISE_REDUCE_TYPES(DEFN_NVSHMEM_TYPENAME_OP_REDUCESCATTER, xor)
+
+NVSHMEMI_REPT_FOR_STANDARD_REDUCE_TYPES(DEFN_NVSHMEM_TYPENAME_OP_REDUCESCATTER, max)
+NVSHMEMI_REPT_FOR_STANDARD_REDUCE_TYPES(DEFN_NVSHMEM_TYPENAME_OP_REDUCESCATTER, min)
+
+NVSHMEMI_REPT_FOR_ARITH_REDUCE_TYPES(DEFN_NVSHMEM_TYPENAME_OP_REDUCESCATTER, sum)
+NVSHMEMI_REPT_FOR_ARITH_REDUCE_TYPES(DEFN_NVSHMEM_TYPENAME_OP_REDUCESCATTER, prod)

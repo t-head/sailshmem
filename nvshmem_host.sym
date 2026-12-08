@@ -1,0 +1,9 @@
+NVSHMEM {
+  global: nvshmem_*;
+          nvshmemid_*;
+          nvshmemx_*;
+          sailshmem_*;
+          sailshmemid_*;
+          sailshmemx_*;
+  local: *;
+};

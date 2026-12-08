@@ -1,0 +1,26 @@
+/*
+ * Copyright (c) 2017-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+ * SPDX-FileCopyrightText: Modifications Copyright (c) 2026 T-Head (Shanghai) Semiconductor Co., Ltd. All rights reserved.
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+#ifndef NVSHMEM_ERROR_CODES_INTERNAL_H_
+#define NVSHMEM_ERROR_CODES_INTERNAL_H_
+
+typedef enum {
+    NVSHMEMI_SUCCESS = 0,
+    NVSHMEMI_UNHANDLED_HGGC_ERROR = 1,
+    NVSHMEMI_SYSTEM_ERROR = 2,
+    NVSHMEMI_INTERNAL_ERROR = 3,
+    NVSHMEMI_INVALID_ARGUMENT = 4,
+    NVSHMEMI_INVALID_USAGE = 5,
+    NVSHMEMI_GET_CUCTX_FAILED = 6,
+    NVSHMEMI_NOT_BOOTSTRAPPED = 7,
+    NVSHMEMI_NOT_INITIALIZED = 8,
+    NVSHMEMI_HGGC_GET_DEVICE_FAILED = 9,
+    NVSHMEMI_INIT_DEVICE_ONLY_STATE_FAILED = 10,
+    NVSHMEMI_ERROR_SKIPPED = 11,
+    NVSHMEMI_NUM_RESULTS = 12
+} nvshmemResult_t;
+
+#endif

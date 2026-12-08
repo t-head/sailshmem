@@ -1,0 +1,2 @@
+set(IBGDA_SOURCES ibgda.cpp ibgda_mlx5.cpp ibgda_mlx5_tclass.cpp ibgda_eic.cpp ibgda_troce.cpp)
+nvshmem_add_transport(nvshmem_transport_ibgda "${IBGDA_SOURCES}" ON ON ON ON)

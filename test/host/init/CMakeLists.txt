@@ -1,0 +1,29 @@
+nvshmem_add_test(hgobject_init.cpp)
+# hgobject_init_no_rdc needs full NVSHMEM init (nvshmem_init) for HGmodule_init,
+# which requires sailshmem_device for host symbols. Allow unresolved RDC
+# registration symbols since there is no device-link step for this .cpp target.
+nvshmem_add_test(hgobject_init_no_rdc.cpp)
+target_link_options(host_hgobject_init_no_rdc PRIVATE
+  "LINKER:--unresolved-symbols=ignore-in-object-files")
+nvshmem_add_test_no_device(host_api_no_rdc.cu)
+nvshmem_add_test(hgrtc_api.cpp)
+nvshmem_add_test(hgrtc_numba_include.cpp)
+nvshmem_add_test(hgrtc_numba_ltoir.cpp)
+nvshmem_add_test(nvshmemx_init_status.cpp)
+nvshmem_add_test(static_init.cpp)
+nvshmem_add_test(init_loop.cpp)
+nvshmem_add_test(global_exit.cpp)
+nvshmem_add_test(nvshmem_team_shared_init.cpp)
+
+if(NVSHMEM_MPI_SUPPORT)
+  nvshmem_add_test(mpi_init.cpp)
+  nvshmem_add_test(uid_init.cpp)
+  nvshmem_add_test(nvshmemx_init_with_device.cpp)
+  nvshmem_add_test_no_device(nvshmemx_hostlib_init_attr.cpp)
+endif()
+
+if(NVSHMEM_SHMEM_SUPPORT)
+  nvshmem_add_test(shmem_init.cpp)
+  # Regression test: odd PE count + sub-4-byte bootstrap allgather payload
+  nvshmem_add_test(shmem_init_odd_pes.cpp)
+endif()

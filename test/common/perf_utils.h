@@ -1,0 +1,79 @@
+/*
+ * Copyright (c) 2018-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+ * SPDX-FileCopyrightText: Modifications Copyright (c) 2026 T-Head (Shanghai) Semiconductor Co., Ltd. All rights reserved.
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+#ifndef PERF_UTILS
+#define PERF_UTILS
+#include <stdio.h>
+#include <stdlib.h>
+#include <assert.h>
+#include <math.h>
+#include <hggc_runtime.h>
+#include <hggc.h>
+#ifdef NVSHMEMTEST_MPI_SUPPORT
+#include "mpi.h"
+#endif
+#ifdef NVSHMEMTEST_SHMEM_SUPPORT
+#include "shmem.h"
+#include "shmemx.h"
+#endif
+#include "nvshmem.h"
+#include "nvshmemx.h"
+
+using namespace std;
+
+#undef HGGC_CHECK
+#define HGGC_CHECK(stmt)                                                          \
+    do {                                                                          \
+        hggcError_t result = (stmt);                                              \
+        if (hggcSuccess != result) {                                              \
+            fprintf(stderr, "[%s:%d] hggc failed with %s \n", __FILE__, __LINE__, \
+                    hggcGetErrorString(result));                                  \
+            exit(-1);                                                             \
+        }                                                                         \
+        assert(hggcSuccess == result);                                            \
+    } while (0)
+
+#define ERROR_EXIT(...)                                                  \
+    do {                                                                 \
+        fprintf(stderr, "%s:%s:%d: ", __FILE__, __FUNCTION__, __LINE__); \
+        fprintf(stderr, __VA_ARGS__);                                    \
+        exit(-1);                                                        \
+    } while (0)
+
+#define ERROR_PRINT(...)                                                 \
+    do {                                                                 \
+        fprintf(stderr, "%s:%s:%d: ", __FILE__, __FUNCTION__, __LINE__); \
+        fprintf(stderr, __VA_ARGS__);                                    \
+    } while (0)
+
+#undef WARN_PRINT
+#define WARN_PRINT(...)                                                  \
+    do {                                                                 \
+        fprintf(stdout, "%s:%s:%d: ", __FILE__, __FUNCTION__, __LINE__); \
+        fprintf(stdout, __VA_ARGS__);                                    \
+    } while (0)
+
+#ifdef _NVSHMEM_DEBUG
+#define DEBUG_PRINT(...) fprintf(stderr, __VA_ARGS__);
+#else
+#define DEBUG_PRINT(...) \
+    do {                 \
+    } while (0)
+#endif
+
+#define MAX_ELEMS (1 * 1024 * 1024)
+#define MAX_ELEMS_LOG 20
+#define MS_TO_S 1000
+#define B_TO_GB (1 << 30)
+
+extern __device__ int clockrate;
+
+void alloc_tables(void ***table_mem, int num_tables, int num_entries_per_table);
+void free_tables(void **tables, int num_tables);
+void print_table_v1(const char *job_name, const char *subjob_name, const char *var_name,
+                    const char *output_var, const char *units, const char plus_minus,
+                    uint64_t *size, double *value, int num_entries);
+#endif
