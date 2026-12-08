@@ -1,0 +1,148 @@
+/*
+ * Copyright (c) 2016-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+ * SPDX-FileCopyrightText: Modifications Copyright (c) 2026 T-Head (Shanghai) Semiconductor Co., Ltd. All rights reserved.
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+#include "host/nvshmem_api.h"   // IWYU pragma: keep
+#include "host/nvshmemx_api.h"  // IWYU pragma: keep
+#include <hggc_runtime.h>
+
+#include "internal/host/nvshmem_internal.h"
+#include "internal/host/nvshmemi_types.h"
+#include "internal/host/nvshmem_hgtx.hpp"
+#include "non_abi/nvshmemx_error.h"
+#include "internal/host_transport/transport.h"
+#include "internal/host/util.h"
+
+void nvshmemi_call_proxy_quiet_entrypoint(hggcStream_t cstrm);
+#ifdef __cplusplus
+extern "C" {
+#endif
+void nvshmemx_quiet_on_stream(hggcStream_t cstrm);
+void nvshmemx_flush_on_stream(hggcStream_t cstrm);
+#ifdef __cplusplus
+}
+#endif
+
+void nvshmem_quiet(void) {
+    HGTX_FUNC_RANGE_IN_GROUP(MEMORDER);
+    NVSHMEMI_CHECK_INIT_STATUS();
+
+    int status = 0;
+
+    int tbitmap = nvshmemi_state->transport_bitmap;
+    if (nvshmemi_state->used_internal_streams) {
+        for (int s = 0; s < nvshmemi_options.MAX_PEER_STREAMS; s++) {
+            if (nvshmemi_state->active_internal_streams[s]) {
+                hggcStream_t custrm = nvshmemi_state->custreams[s];
+                HGGC_RUNTIME_CHECK_GOTO(hggcStreamSynchronize(custrm), status, out);
+                nvshmemi_state->active_internal_streams[s] = 0;
+            }
+        }
+        nvshmemi_state->used_internal_streams = 0;
+    }
+
+    for (int j = 0; j < nvshmemi_state->num_initialized_transports; j++) {
+        if (tbitmap & 1) {
+            struct nvshmem_transport *tcurr =
+                ((nvshmem_transport_t *)nvshmemi_state->transports)[j];
+            for (int k = 0; k < nvshmemi_state->npes; k++) {
+                if (tcurr->host_ops.quiet) {
+                    status = tcurr->host_ops.quiet(tcurr, k, NVSHMEMX_QP_HOST);
+                }
+                NVSHMEMI_NZ_ERROR_JMP(status, NVSHMEMX_ERROR_INTERNAL, out,
+                                      "nvshmem_quiet() failed \n");
+            }
+        }
+        tbitmap >>= 1;
+    }
+out:
+    return;
+}
+
+void nvshmemx_flush(void) {
+    HGTX_FUNC_RANGE_IN_GROUP(MEMORDER);
+    NVSHMEMI_CHECK_INIT_STATUS();
+
+    /* Fallback to quiet for host op */
+    nvshmem_quiet();
+}
+
+void nvshmemi_quiesce_internal_streams(hggcStream_t cstrm) {
+    if (nvshmemi_state->used_internal_streams) {
+        for (int s = 0; s < nvshmemi_options.MAX_PEER_STREAMS; s++) {
+            hggcStream_t custrm = nvshmemi_state->custreams[s];
+            hggcEvent_t cuev = nvshmemi_state->cuevents[s];
+
+            if (nvshmemi_state->active_internal_streams[s]) {
+                HGGC_RUNTIME_CHECK(hggcEventRecord(cuev, custrm));
+                HGGC_RUNTIME_CHECK(hggcStreamWaitEvent(cstrm, cuev, 0));
+                nvshmemi_state->active_internal_streams[s] = 0;
+            }
+        }
+        nvshmemi_state->used_internal_streams = 0;
+    }
+}
+
+void nvshmemx_quiet_on_stream(hggcStream_t cstrm) {
+    HGTX_FUNC_RANGE_IN_GROUP(QUIET_ON_STREAM);
+    NVSHMEMI_CHECK_INIT_STATUS();
+
+    int in_hggc_graph = 0;
+    hggcStreamCaptureStatus status;
+    HGGC_RUNTIME_CHECK(hggcStreamIsCapturing(cstrm, &status));
+    if (status == hggcStreamCaptureStatusActive) in_hggc_graph = 1;
+
+    nvshmemi_quiesce_internal_streams(cstrm);
+
+    /* If our stream is in a graph, we need to perform the threadfence_system inside quiet */
+    if (in_hggc_graph) {
+        nvshmemi_call_proxy_quiet_entrypoint(cstrm);
+        /* Otherwise, we only need to launch the quiet if we have a remote transport. */
+    } else {
+        int tbitmap = nvshmemi_state->transport_bitmap;
+
+        for (int j = 0; j < nvshmemi_state->num_initialized_transports; j++) {
+            if (tbitmap & 1) {
+                struct nvshmem_transport *tcurr =
+                    ((nvshmem_transport_t *)nvshmemi_state->transports)[j];
+                if (tcurr->attr & NVSHMEM_TRANSPORT_ATTR_CONNECTED) {
+                    nvshmemi_call_proxy_quiet_entrypoint(cstrm);
+                }
+            }
+            tbitmap >>= 1;
+        }
+    }
+
+    return;
+}
+
+void nvshmemx_flush_on_stream(hggcStream_t cstrm) {
+    HGTX_FUNC_RANGE_IN_GROUP(QUIET_ON_STREAM);
+    NVSHMEMI_CHECK_INIT_STATUS();
+
+    /* Ensure any internally-managed streams are ordered before cstrm. */
+    nvshmemi_quiesce_internal_streams(cstrm);
+
+    /* For P2P-only deployments (NVLink, no network transports), st.global
+     * puts have already consumed their source buffers when they retire.  No
+     * stream work is needed beyond the ordering above.
+     *
+     * For network transports: a lightweight source-reuse-only proxy entrypoint
+     * is not yet available.  Fall back to the full proxy quiet.  This may also
+     * guarantee remote visibility as an implementation detail; callers must
+     * still use quiet for visibility by contract. */
+    int tbitmap = nvshmemi_state->transport_bitmap;
+    for (int j = 0; j < nvshmemi_state->num_initialized_transports; j++) {
+        if (tbitmap & 1) {
+            struct nvshmem_transport *tcurr =
+                ((nvshmem_transport_t *)nvshmemi_state->transports)[j];
+            if (tcurr->attr & NVSHMEM_TRANSPORT_ATTR_CONNECTED) {
+                nvshmemi_call_proxy_quiet_entrypoint(cstrm);
+                break; /* one entrypoint covers all connected transports */
+            }
+        }
+        tbitmap >>= 1;
+    }
+}

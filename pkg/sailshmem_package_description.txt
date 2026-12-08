@@ -1,0 +1,7 @@
+
+sailSHMEM is a parallel programming interface based on OpenSHMEM
+that provides efficient and scalable communication for PPU accelerator
+clusters. sailSHMEM creates a global address space for data that spans
+the memory of multiple PPUs and can be accessed with fine-grained
+device-initiated operations, CPU-initiated operations, and operations
+on HGGC streams.

@@ -1,0 +1,81 @@
+name: sailSHMEM bug report
+description: Report unexpected behavior, errors, or performance problems
+title: "[Bug]: "
+type: Bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Describe the unexpected behavior and provide steps to reproduce it.
+        Issues and attachments are public. Remove credentials and sensitive hostnames, addresses, and paths from diagnostics before sharing them.
+        Search existing issues for related reports and link them if useful.
+        See the repository README for setup and usage examples.
+  - type: dropdown
+    id: symptom
+    attributes:
+      label: Observed behavior
+      options:
+        - Lower performance than expected
+        - Application crash or runtime error
+        - Incorrect results or data corruption
+        - Application hang or timeout
+        - Build or installation failure
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: behavior
+    attributes:
+      label: Expected and actual behavior
+      description: Describe what you expected and what happened. Include the first error or warning, if any.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Reproduction steps
+      description: Include the steps, command or minimal example, environment variables, frequency, and whether an earlier version worked. If you cannot reproduce the issue reliably or share a reproducer, describe the triggering scenario and the steps taken before it occurred.
+  - type: markdown
+    attributes:
+      value: |
+        After loading the sailSHMEM environment used by your application, run `"$SAILSHMEM_DIR/bin/sailshmem-info" -n` to print the version of that installation.
+  - type: input
+    id: sailshmem_version
+    attributes:
+      label: sailSHMEM version or commit
+      description: |
+        Provide the version from debug logs or the library used by your application. For source builds, include the commit ID if known.
+    validations:
+      required: true
+  - type: markdown
+    attributes:
+      value: |
+        To check the SDK version, run `cat "$PPU_SDK/release.yaml"`. SDK containers normally set `PPU_SDK`; otherwise, source your SDK's `envsetup.sh` first. If unavailable, provide the SDK package or image version.
+  - type: textarea
+    id: environment
+    attributes:
+      label: SDK and execution environment
+      description: |
+        Include the SAIL SDK version, OS, and bare-metal or container setup. For containers, include the image version if known.
+  - type: textarea
+    id: hardware
+    attributes:
+      label: Hardware and scale
+      description: Include the PPU model, number of nodes, PPUs per node, processing elements (PEs) per node, and the selected transport. For cross-node issues, include network adapter details and topology if known.
+  - type: textarea
+    id: performance
+    attributes:
+      label: Performance comparison (if applicable)
+      description: Include the benchmark command, operation, message sizes, node setup, expected and measured latency or bandwidth with units, and the baseline version or configuration.
+  - type: markdown
+    attributes:
+      value: |
+        Set `SAILSHMEM_DEBUG=INFO` and `SAILSHMEM_DEBUG_FILE=sailshmemDebug.%h.%p` for every PE to collect one log per process (`%h` is the hostname and `%p` is the process ID).
+        These two settings also accept the `NVSHMEM_` prefix. The `SAILSHMEM_` value takes precedence when both are set.
+        For topology-related issues, describe how the affected PEs, devices, and network adapters are connected.
+        For build failures, provide the build command and error output instead.
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs and topology (if available)
+      description: Share relevant log excerpts and topology information, if available. For build failures, include the build command and error output.

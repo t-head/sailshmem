@@ -1,0 +1,2331 @@
+/*
+ * Copyright (c) 2016-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+ * SPDX-FileCopyrightText: Modifications Copyright (c) 2026 T-Head (Shanghai) Semiconductor Co., Ltd. All rights reserved.
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
+#include <hggc.h>
+#include <stdlib.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+#include <dirent.h>
+#include <sys/types.h>
+#include <sched.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <fcntl.h>
+#include <algorithm>
+#include <list>
+#include <map>
+#include <set>
+
+#include "host/nvshmemx_api.h"
+#include "internal/host/nvshmemi_team.h"
+#include "internal/host/nvshmem_internal.h"
+#include "internal/host/nvshmem_hgtx.hpp"
+#include "internal/bootstrap_host_transport/nvshmemi_bootstrap_defines.h"
+#include "internal/host/nvshmemi_bootstrap_library.h"
+#include "internal/host/sailshmemi_drv_extension.h"
+#include "non_abi/nvshmem_build_options.h"
+#include "device_host/logical_endpoint_types.h"
+#include "device_host_transport/nvshmem_proxy_protocol.h"
+
+#ifdef NVSHMEM_IBGDA_SUPPORT
+#include "device_host_transport/nvshmem_common_ibgda.h"
+#endif
+
+#ifdef NVSHMEM_GPUNETIO_SUPPORT
+#include "device_host_transport/nvshmem_common_gpunetio.h"
+#endif
+
+#include <stdlib.h>
+#include <string.h>
+#include "topo.h"
+#include "internal/host/util.h"
+#include "cpu_coll.h"
+#include "unistd.h"
+#include "internal/host/debug.h"
+#include "internal/host/nvshmemi_types.h"
+#include "internal/host/shared_memory.h"
+#include "internal/host/nvshmemi_symmetric_heap.hpp"
+#include "internal/host/nvshmemi_mem_transport.hpp"
+
+extern __constant__ nvshmemi_device_host_state_t nvshmemi_device_state_d;
+struct nvshmemi_registered_state_info {
+    int refcount;
+    size_t state_size;
+};
+
+static std::map<void *, nvshmemi_registered_state_info> registered_device_states;
+static std::set<nvshmemx_device_lib_init_cb> registered_device_state_cb;
+
+static size_t nvshmemi_get_device_state_symbol_size() {
+    size_t state_size = sizeof(nvshmemi_device_host_state_t);
+    hggcError_t status = hggcGetSymbolSize(&state_size, nvshmemi_device_state_d);
+    if (status != hggcSuccess) {
+        state_size = sizeof(nvshmemi_device_host_state_t);
+        WARN("Unable to query nvshmemi_device_state_d symbol size: %s. Falling back to host "
+             "device state size %zu; compatibility with older device libraries may not be "
+             "guaranteed.",
+             hggcGetErrorString(status), state_size);
+    }
+
+    return state_size;
+}
+
+static void nvshmemi_init_debug(void);
+static void nvshmemi_init_msg(void);
+int set_job_connectivity(nvshmemi_state_t *);
+
+struct nvshmemi_hggc_fn_table *nvshmemi_hggc_syms;
+nvshmemi_state_t *nvshmemi_state;
+bootstrap_handle_t nvshmemi_boot_handle;
+nvshmemi_session_t *nvshmemi_default_session = nullptr;
+nvshmemi_pe_dist_t nvshmemi_pe_dist;
+uint64_t *nvshmemi_host_hashes;
+int nvshmemi_init_counter = 0;
+nvshmem_options_t nvshmem_options;
+int nvshmemi_hggc_driver_version;
+const char *p_err_str;
+int nvshmem_debug_level;
+uint64_t nvshmem_debug_mask = NVSHMEM_INIT;  // Default debug sub-system mask is INIT
+pthread_mutex_t nvshmem_debug_output_lock;
+bool nvshmemi_is_limited_mpg_run = 0;
+static uint64_t num_initialized_device_states = 0;
+static bool nvshmemi_is_device_state_ready;
+int nvshmemi_can_use_hggc_64_bit_stream_memops = false;
+int nvshmemi_can_flush_remote_writes = false;
+int nvshmemi_is_vmm_supported = false;
+int bootstrap_mode;
+FILE *nvshmem_debug_file = stdout;
+static char shm_name[100];
+nvshmemi_selected_device_transport_t nvshmem_selected_device_transport =
+    NVSHMEMI_DEVICE_TRANSPORT_TYPE_PROXY;
+nvshmemi_version_t nvshmemi_host_lib_version = {
+    NVSHMEM_VENDOR_MAJOR_VERSION, NVSHMEM_VENDOR_MINOR_VERSION, NVSHMEM_VENDOR_PATCH_VERSION};
+
+#ifdef NVSHMEM_TRACE
+std::chrono::high_resolution_clock::time_point nvshmem_epoch;
+#endif
+
+void *heap_base_array_dptr = NULL;
+void *heap_base_actual_array_dptr = NULL;
+int nvshmemi_job_connectivity;
+
+#if defined(CFT_HANDLES_ENABLED)
+void *unicast_le_ids_dptr = NULL;
+#endif
+
+nvshmemi_device_host_state_t nvshmemi_device_state;
+
+void nvshmemi_get_device_state(void **state) { *state = &nvshmemi_device_state; }
+
+#if defined(NVSHMEM_IBGDA_SUPPORT) || defined(NVSHMEM_GPUNETIO_SUPPORT)
+static std::map<void *, int> registered_transport_device_states;
+#endif
+
+#ifdef NVSHMEM_IBGDA_SUPPORT
+nvshmemi_ibgda_device_state_t nvshmemi_ibgda_device_state;
+void nvshmemi_ibgda_get_device_state(void **state) { *state = &nvshmemi_ibgda_device_state; }
+#endif
+
+#ifdef NVSHMEM_GPUNETIO_SUPPORT
+nvshmemi_gpunetio_device_state_t nvshmemi_gpunetio_device_state;
+void nvshmemi_gpunetio_get_device_state(void **state) { *state = &nvshmemi_gpunetio_device_state; }
+#endif
+
+static inline bool nvshmemi_is_version_compatible(const nvshmemi_version_t version_host,
+                                                  const nvshmemi_version_t version_device) {
+    if (version_host.major != version_device.major) {
+        return 1;
+    }
+    /* Device is newer, can't interoperate with the older host.
+     * For example - a newer device may have added a type or function,
+     * when it links to the host, the function will not be found.
+     */
+    if (version_device.minor > version_host.minor) {
+        return 1;
+    }
+
+    return 0;
+}
+
+static int register_state_ptr(void *common, size_t common_size, void *transport) {
+    auto it = registered_device_states.find(common);
+    if (it != registered_device_states.end()) {
+        it->second.refcount++;
+    } else {
+        registered_device_states.emplace(common, nvshmemi_registered_state_info{1, common_size});
+    }
+
+#if defined(NVSHMEM_IBGDA_SUPPORT) || defined(NVSHMEM_GPUNETIO_SUPPORT)
+    if (transport != NULL) {
+        auto it = registered_transport_device_states.find(transport);
+        if (it != registered_transport_device_states.end()) {
+            it->second++;
+        } else {
+            registered_transport_device_states.emplace(transport, 1);
+        }
+#else
+    if (transport != NULL) {
+        NVSHMEMI_ERROR_PRINT(
+            "IBGDA / GDAKI not enabled by host lib, but passed "
+            "in by device. Host ignoring IBGDA / GDAKI state.\n");
+        return 0;
+    }
+#endif
+#if defined(NVSHMEM_IBGDA_SUPPORT) || defined(NVSHMEM_GPUNETIO_SUPPORT)
+    }
+#endif
+
+    return 0;
+}
+
+#if defined(NVSHMEM_IBGDA_SUPPORT) || defined(NVSHMEM_GPUNETIO_SUPPORT)
+// GetGlobalFn can be hgLibraryGetGlobal or hgModuleGetGlobal
+// Handle can be HGlibrary or HGmodule
+template <typename GetGlobalFn, typename Handle>
+static HGdeviceptr get_transport_device_global(GetGlobalFn get_global_fn, Handle handle,
+                                                size_t *symbol_size = nullptr) {
+    HGdeviceptr dptr = 0;
+    size_t size = 0;
+    HGresult err = HGGC_SUCCESS;
+    if (nvshmem_selected_device_transport == NVSHMEMI_DEVICE_TRANSPORT_TYPE_IBGDA) {
+        err = get_global_fn(&dptr, &size, handle, "nvshmemi_ibgda_device_state_d");
+    } else if (nvshmem_selected_device_transport == NVSHMEMI_DEVICE_TRANSPORT_TYPE_GPUNETIO_GDAKI) {
+        err = get_global_fn(&dptr, &size, handle, "nvshmemi_gpunetio_device_state_d");
+    }
+    // Clear error and continue (HGCHECKIGNORE_NO_PRINT equivalent)
+    if (err != HGGC_SUCCESS) {
+        const char *errStr;
+        HGPFN(nvshmemi_hggc_syms, hgGetErrorString(err, &errStr));
+    } else if (symbol_size != nullptr) {
+        *symbol_size = size;
+    }
+
+    return dptr;
+}
+#endif
+
+int nvshmemi_update_device_state() {
+    int status = NVSHMEMI_SUCCESS;
+    int iter;
+    nvshmemx_device_lib_init_cb cb;
+    void *device_ptr;
+    void *transport_device_ptr = NULL;
+
+    while (!registered_device_state_cb.empty()) {
+        cb = *(registered_device_state_cb.begin());
+        registered_device_state_cb.erase(cb);
+        cb(&device_ptr, &transport_device_ptr);
+
+        if (device_ptr == NULL) {
+            NVSHMEMI_ERROR_PRINT("Bad device pointer callback registered %p. Skipping\n", cb);
+            continue;
+        }
+
+        status = register_state_ptr(device_ptr, nvshmemi_get_device_state_symbol_size(),
+                                    transport_device_ptr);
+
+        nvshmemi_init_counter++;
+        device_ptr = NULL;
+        transport_device_ptr = NULL;
+    }
+
+    if (!nvshmemi_is_device_state_ready ||
+        (num_initialized_device_states < registered_device_states.size())) {
+        iter = 0;
+        for (auto it = registered_device_states.cbegin(); it != registered_device_states.cend();
+             ++it) {
+            iter++;
+            nvshmemi_device_host_state_t *device_state;
+            const auto &registered_state = it->second;
+            size_t copy_size =
+                std::min(registered_state.state_size, sizeof(nvshmemi_device_host_state_t));
+            nvshmemi_get_device_state((void **)&device_state);
+            status = hggcMemcpy(it->first, (void *)device_state, copy_size,
+                                hggcMemcpyHostToDevice);
+            if (status) break;
+        }
+        num_initialized_device_states = iter;
+    }
+
+#ifdef NVSHMEM_GPUNETIO_SUPPORT
+    if (nvshmem_selected_device_transport == NVSHMEMI_DEVICE_TRANSPORT_TYPE_GPUNETIO_GDAKI) {
+        nvshmemi_gpunetio_device_state_t *gpunetio_device_state;
+        nvshmemi_gpunetio_get_device_state((void **)&gpunetio_device_state);
+        for (auto it = registered_transport_device_states.cbegin();
+             it != registered_transport_device_states.cend(); ++it) {
+            status = hggcMemcpy((it->first), (void *)gpunetio_device_state,
+                                sizeof(nvshmemi_gpunetio_device_state_t), hggcMemcpyHostToDevice);
+            if (status) break;
+        }
+    }
+#endif
+
+#ifdef NVSHMEM_IBGDA_SUPPORT
+    if (nvshmem_selected_device_transport == NVSHMEMI_DEVICE_TRANSPORT_TYPE_IBGDA) {
+        nvshmemi_ibgda_device_state_t *ibgda_device_state;
+        nvshmemi_ibgda_get_device_state((void **)&ibgda_device_state);
+        for (auto it = registered_transport_device_states.cbegin();
+             it != registered_transport_device_states.cend(); ++it) {
+            status = hggcMemcpy((it->first), (void *)ibgda_device_state,
+                                sizeof(nvshmemi_ibgda_device_state_t), hggcMemcpyHostToDevice);
+            if (status) break;
+        }
+    }
+#endif
+    return status;
+}
+
+static int unregister_state_ptr(void *common, void *transport) {
+    nvshmemi_update_device_state();
+
+    bool device_state_found = false;
+    auto device_state_it = registered_device_states.find(common);
+    if (device_state_it != registered_device_states.end()) {
+        if (device_state_it->second.refcount > 1) {
+            device_state_it->second.refcount--;
+        } else {
+            registered_device_states.erase(device_state_it);
+            num_initialized_device_states--;
+        }
+        device_state_found = true;
+    }
+
+#if defined(NVSHMEM_IBGDA_SUPPORT) || defined(NVSHMEM_GPUNETIO_SUPPORT)
+    bool transport_state_found = false;
+    if (transport != NULL &&
+        (nvshmem_selected_device_transport == NVSHMEMI_DEVICE_TRANSPORT_TYPE_IBGDA ||
+         nvshmem_selected_device_transport == NVSHMEMI_DEVICE_TRANSPORT_TYPE_GPUNETIO_GDAKI)) {
+        auto transport_state_it = registered_transport_device_states.find(transport);
+        if (transport_state_it != registered_transport_device_states.end()) {
+            if (transport_state_it->second > 1) {
+                transport_state_it->second--;
+            } else {
+                registered_transport_device_states.erase(transport_state_it);
+            }
+            transport_state_found = true;
+        }
+        if (!transport_state_found && device_state_found) {
+            NVSHMEMI_ERROR_PRINT(
+                "Invalid IBGDA / GDAKI handle, but valid device state passed for "
+                "removal. This is not a fatal error, but indicates something "
+                "unexpected is happening. Standard device state removed.\n");
+        }
+    }
+#endif
+
+    if (device_state_found) {
+        return NVSHMEMX_SUCCESS;
+    }
+
+    return NVSHMEMX_ERROR_INVALID_VALUE;
+}
+
+static int nvshmemi_transport_cap_support_rma(int cap) {
+    if (cap & (NVSHMEM_TRANSPORT_CAP_CPU_READ | NVSHMEM_TRANSPORT_CAP_CPU_WRITE |
+               NVSHMEM_TRANSPORT_CAP_MAP_GPU_LD | NVSHMEM_TRANSPORT_CAP_MAP_GPU_ST)) {
+        return 1;
+    }
+    return 0;
+}
+
+static int nvshmemi_transport_cap_support_amo(int cap) {
+    if (cap & (NVSHMEM_TRANSPORT_CAP_CPU_ATOMICS | NVSHMEM_TRANSPORT_CAP_MAP_GPU_ATOMICS)) {
+        return 1;
+    }
+    return 0;
+}
+
+int nvshmemx_get_uniqueid(nvshmemx_uniqueid_t *uid) {
+    int status = 0;
+    nvshmemi_options_init();
+    status = bootstrap_preinit(NVSHMEMX_INIT_WITH_UNIQUEID, &nvshmemi_boot_handle);
+    NVSHMEMI_NZ_ERROR_JMP(status, NVSHMEMX_ERROR_INTERNAL, out,
+                          "bootstrap pre-initialization failed \n");
+
+    if (nvshmemi_boot_handle.pre_init_ops) {
+        status = nvshmemi_boot_handle.pre_init_ops->get_unique_id((void *)uid);
+        NVSHMEMI_NZ_ERROR_JMP(status, NVSHMEMX_ERROR_INTERNAL, out,
+                              "bootstrap get unique ID failed \n");
+    } else {
+        // Throw an error as network discovery failed or was not performed correctly during preinit
+        status = NVSHMEMX_ERROR_INTERNAL;
+        NVSHMEMI_NZ_ERROR_JMP(
+            status, NVSHMEMI_INVALID_USAGE, out,
+            "Bootstrap lacks support for pre init step, so unable to fetch unique ID");
+    }
+
+out:
+    return (status);
+}
+
+// Marshal and unmarshall UID attribute arguments
+int nvshmemx_set_attr_uniqueid_args(const int myrank, const int nranks,
+                                    const nvshmemx_uniqueid_t *uid,
+                                    nvshmemx_init_attr_t *nvshmem_attr) {
+    assert(nvshmem_attr != NULL);
+    nvshmemx_init_args_t *init_args = (nvshmemx_init_args_t *)(&(nvshmem_attr->args));
+    nvshmemx_uniqueid_args_t *uid_args = &((init_args)->uid_args);
+
+    /* Save to uid_args */
+    uid_args->id = const_cast<nvshmemx_uniqueid_t *>(uid);  // Don't deepcopy as we are saving a ptr
+    uid_args->myrank = myrank;
+    uid_args->nranks = nranks;
+    return (0);
+}
+
+// Set mpi_comm arg
+int nvshmemx_set_attr_mpi_comm_args(void *mpi_comm, nvshmemx_init_attr_t *nvshmem_attr) {
+    if (nvshmem_attr == NULL) {
+        return -1;
+    }
+    nvshmem_attr->mpi_comm = mpi_comm;
+    return (0);
+}
+
+nvshmemx_uniqueid_args_t *nvshmemi_get_attr_uniqueid_args(nvshmemx_init_attr_t *attr) {
+    assert(attr != NULL);
+    nvshmemx_init_args_t *init_args = (nvshmemx_init_args_t *)(&(attr->args));
+    return (&(init_args->uid_args));
+}
+
+int nvshmemi_bootstrap_preinit(int flags) {
+    int status = 1;
+    status = bootstrap_preinit(flags, &nvshmemi_boot_handle);
+    NVSHMEMI_NZ_ERROR_JMP(status, NVSHMEMX_ERROR_INTERNAL, out, "bootstrap_preinit failed \n");
+out:
+    return (status);
+}
+
+int nvshmemi_bootstrap(int flags, nvshmemx_init_attr_t *nvshmem_attr) {
+    int status = 0;
+    uint64_t myHostHash = 0;
+    uint64_t *hostHash = NULL;
+    int mype, npes;
+    int mype_node = 0, npes_node = 0;
+    int num_nodes;
+
+    bootstrap_attr_t attr = {};
+    status = bootstrap_set_bootattr(flags, nvshmem_attr, (nvshmem_attr) ? &attr : NULL);
+    NVSHMEMI_NZ_ERROR_JMP(status, NVSHMEMX_ERROR_INTERNAL, out, "bootstrap_set_bootattr failed \n");
+    status = bootstrap_init(flags, &attr, &nvshmemi_boot_handle, &bootstrap_mode);
+    NVSHMEMI_NZ_ERROR_JMP(status, NVSHMEMX_ERROR_INTERNAL, out, "bootstrap_init failed \n");
+    if (nvshmemi_default_session == nullptr) {
+        nvshmemi_default_session = (nvshmemi_session_t *)calloc(sizeof(nvshmemi_session_t), 1);
+        NVSHMEMI_NULL_ERROR_JMP(nvshmemi_default_session, status, NVSHMEMX_ERROR_INTERNAL, out,
+                                "Unable to allocate memory for nvshmem session");
+        nvshmemi_default_session->bootstrap = &nvshmemi_boot_handle;
+    }
+
+    mype = nvshmemi_boot_handle.pg_rank;
+    npes = nvshmemi_boot_handle.pg_size;
+    myHostHash = nvshmemu_getHostHash();
+    hostHash = (uint64_t *)malloc(sizeof(uint64_t) * npes);
+    status = nvshmemi_boot_handle.allgather((void *)&myHostHash, (void *)hostHash, sizeof(uint64_t),
+                                            &nvshmemi_boot_handle);
+    NVSHMEMI_NZ_ERROR_JMP(status, NVSHMEMX_ERROR_INTERNAL, out,
+                          "allgather of host hashes failed \n");
+    nvshmemi_host_hashes = (uint64_t *)malloc(sizeof(uint64_t) * npes);
+    memcpy(nvshmemi_host_hashes, hostHash, sizeof(uint64_t) * npes);
+    for (int i = 0; i < npes; i++) {
+        if (nvshmemi_host_hashes[i] == myHostHash) {
+            if (i == mype) mype_node = npes_node;
+            npes_node++;
+        }
+    }
+    nvshmemi_boot_handle.mype_node = mype_node;
+    nvshmemi_boot_handle.npes_node = npes_node;
+
+    // Check for same number of PEs on every node
+    // Use myHostHash value to indicate a given PE has been counted already
+    // This overwrites the hostHash values, but we don't them past this point
+
+    for (int i = 0; i < npes; i++) {
+        // If this host's node hasn't been counted yet, count it
+        if (hostHash[i] != myHostHash) {
+            const uint64_t peer_hash = hostHash[i];
+            int npes_peer_node = 0;
+            for (int j = i; j < npes; j++) {
+                if (peer_hash == hostHash[j]) {
+                    npes_peer_node++;
+                    hostHash[j] = myHostHash;
+                }
+            }
+            if (npes_peer_node != npes_node) {
+                char hostname[1024];
+                nvshmemu_gethostname(hostname, 1024);
+
+                NVSHMEMI_ERROR_JMP(
+                    status, NVSHMEMX_ERROR_INTERNAL, out,
+                    "NVSHMEM requires the same number of PEs on all nodes (%d PEs on %s)\n",
+                    npes_node, hostname);
+            }
+        }
+    }
+
+    nvshmem_hgtx_set_thread_name(mype);
+
+    /* Set pe distribution type. First check for round robin distribution. Then check for block
+     * distribution. */
+    nvshmemi_pe_dist = NVSHMEMI_PE_DIST_MISC;
+
+    if (npes_node != 0) {
+        if (npes % npes_node != 0) goto out;
+        num_nodes = npes / npes_node;
+    } else {
+        NVSHMEMI_ERROR_JMP(
+            status, NVSHMEMX_ERROR_INTERNAL, out,
+            "NVSHMEM hit the error of division by zero: npes_node == 0 what happen!?\n");
+    }
+
+    for (int i = 0; i < num_nodes; i++) {
+        for (int j = 0; j < npes_node; j++) {
+            if (nvshmemi_host_hashes[i * npes_node] != nvshmemi_host_hashes[i * num_nodes + j])
+                goto check_roundrobin_dist;
+        }
+    }
+    nvshmemi_pe_dist = NVSHMEMI_PE_DIST_BLOCK;
+    INFO(NVSHMEM_INIT, "PE distribution has been identified as NVSHMEMI_PE_DIST_BLOCK");
+    goto out;
+
+check_roundrobin_dist:
+    for (int i = 0; i < npes_node; i++) {
+        for (int j = 0; j < num_nodes; j++) {
+            if (nvshmemi_host_hashes[j * npes_node] != nvshmemi_host_hashes[i * num_nodes + j])
+                goto out;
+        }
+    }
+    nvshmemi_pe_dist = NVSHMEMI_PE_DIST_ROUNDROBIN;
+    INFO(NVSHMEM_INIT, "PE distribution has been identified as NVSHMEMI_PE_DIST_ROUNDROBIN");
+
+out:
+    nvshmemi_device_state.pe_dist = nvshmemi_pe_dist;
+    if (hostHash) free(hostHash);
+    return status;
+}
+
+int nvshmemi_init_nvshmemi_state(nvshmemi_state_t *state) {
+    int status = 0;
+    state->mype = nvshmemi_boot_handle.pg_rank;
+    state->npes = nvshmemi_boot_handle.pg_size;
+    state->mype_node = nvshmemi_boot_handle.mype_node;
+    state->npes_node = nvshmemi_boot_handle.npes_node;
+    state->is_platform_nvl = true;
+    state->are_nics_ll128_compliant = true;
+    return status;
+}
+
+static int nvshmemi_detect_nvls_support(nvshmemi_state_t *state) {
+    int status = NVSHMEMX_ERROR_INTERNAL;
+    int mc_support = 0;
+    int hggc_dev;
+    HGdevice current_dev;
+
+    state->is_platform_nvls = false; /* By default assume it is not supported */
+
+    HGGC_RUNTIME_CHECK(hggcGetDevice(&hggc_dev));
+    status = HGPFN(nvshmemi_hggc_syms, hgDeviceGet(&current_dev, hggc_dev));
+    NVSHMEMI_HG_NZ_ERROR_JMP(nvshmemi_hggc_syms, status, NVSHMEMX_ERROR_GPU_NOT_SELECTED, out, "hgDeviceGet failed \n");
+
+    /* Skip multicast attribute query when NVLS is disabled: avoids driver quirks (e.g.
+     * HGGC_ERROR_INVALID_VALUE on some GPU/driver combos) when the result would be unused. */
+    if (nvshmemi_options.DISABLE_NVLS) {
+        INFO(NVSHMEM_INIT, "NVLS: disabled by user (NVSHMEM_DISABLE_NVLS)\n");
+        status = NVSHMEMX_SUCCESS;
+        goto out;
+    }
+
+    status = HGPFN(
+        nvshmemi_hggc_syms,
+        hgDeviceGetAttribute(
+            &mc_support, static_cast<HGdevice_attribute>(HG_DEVICE_ATTRIBUTE_MULTICAST_SUPPORTED),
+            current_dev));
+    NVSHMEMI_HG_NZ_ERROR_JMP(nvshmemi_hggc_syms, status, NVSHMEMX_ERROR_INTERNAL, out, "hgDeviceGetAttribute failed \n");
+
+    if (!mc_support) {
+        INFO(NVSHMEM_INIT, "NVLS: hgMulticast is not supported on HGGC\n");
+        status = NVSHMEMX_SUCCESS;
+        goto out;
+    }
+
+    if (state->heap_obj != nullptr &&
+        dynamic_cast<nvshmemi_symmetric_heap_vidmem_dynamic_vmm *>(state->heap_obj) == nullptr) {
+        WARN("NVLS: Unsupported heap kind for NVLS. Supported are: hgMemCreate\n");
+        status = NVSHMEMX_SUCCESS;
+        goto out;
+    }
+
+    /* On newer platform, when using an older HGGC driver at runtime, check if APIs are available */
+    if (nvshmemi_hggc_driver_version >= 12010) {
+        HGASSERTAPIAVAILABLE(nvshmemi_hggc_syms, hgMulticastCreate);
+        HGASSERTAPIAVAILABLE(nvshmemi_hggc_syms, hgMulticastBindMem);
+        HGASSERTAPIAVAILABLE(nvshmemi_hggc_syms, hgMulticastUnbind);
+        HGASSERTAPIAVAILABLE(nvshmemi_hggc_syms, hgMulticastGetGranularity);
+        HGASSERTAPIAVAILABLE(nvshmemi_hggc_syms, hgMulticastAddDevice);
+        state->is_platform_nvls = true;
+        INFO(NVSHMEM_INIT, "NVLS: supported");
+    }
+
+out:
+    return status;
+}
+
+int nvshmemi_get_cucontext(nvshmemi_state_t *state, nvshmemx_init_attr_t *attr = NULL) {
+    int hggc_device_id = INIT_ARGS_SCALAR_INVALID;
+    HGdevice hgdevice;
+    int leastPriority, greatestPriority;
+    int status = NVSHMEMX_SUCCESS;
+
+    HGCHECK(nvshmemi_hggc_syms, hgInit(0));
+
+    if (attr != NULL) {
+        if (attr->args.version == NVSHMEM_INIT_ARGS_V2_IDENTIFIER) {
+            hggc_device_id = attr->args.hggc_device_id;
+        }
+    }
+
+    status = HGPFN(nvshmemi_hggc_syms, hgCtxGetDevice(&hgdevice));
+
+    if (hggc_device_id != INIT_ARGS_SCALAR_INVALID) {
+        if (nvshmemi_options.BOOTSTRAP_TWO_STAGE) {
+            WARN(
+                "Two-stage initialization requested, but hggc_device_id is set. Using selected GPU "
+                "and skipping two-stage initialization.");
+            nvshmemi_options.BOOTSTRAP_TWO_STAGE = false;
+        }
+        if (!status) {
+            INFO(NVSHMEM_INIT,
+                 "hggc_device_id is set, but device was already selected in the application. Using "
+                 "new device %d.",
+                 hggc_device_id);
+        } else {
+            INFO(NVSHMEM_INIT, "hggc_device_id is set. Using user selected GPU at index %d",
+                 hggc_device_id);
+        }
+        status = HGPFN(nvshmemi_hggc_syms, hgDeviceGet(&hgdevice, hggc_device_id));
+        if (status != HGGC_SUCCESS) {
+            NVSHMEMI_ERROR_PRINT(
+                "hggc_device_id is set, but device at index %d is not valid. Failing "
+                "initialization.",
+                hggc_device_id);
+            status = NVSHMEMX_ERROR_GPU_NOT_SELECTED;
+
+            goto out;
+        }
+    }
+
+    if (status || nvshmemi_options.BOOTSTRAP_TWO_STAGE) {
+        if (nvshmemi_options.BOOTSTRAP_TWO_STAGE) {
+            TRACE(NVSHMEM_INIT, "Two-stage initialization requested");
+            nvshmemi_options.BOOTSTRAP_TWO_STAGE = false;
+        } else {
+            TRACE(NVSHMEM_INIT, "GPU not selected, hgCtxGetDevice failed, err: %d", status);
+        }
+
+        status = NVSHMEMX_ERROR_GPU_NOT_SELECTED;
+        goto out;
+    } else {
+        HGresult cres = HGPFN(nvshmemi_hggc_syms, hgCtxSynchronize());
+        if (cres) {
+            HGCHECK(nvshmemi_hggc_syms, hgDevicePrimaryCtxRetain(&state->cucontext, hgdevice));
+            HGCHECK(nvshmemi_hggc_syms, hgCtxSetCurrent(state->cucontext));
+            INFO(NVSHMEM_INIT, "retained primary context for device: %d", hgdevice);
+        } else {
+            INFO(NVSHMEM_INIT,
+                 "[%d] nvshmemi_get_cucontext->hgCtxSynchronize->HGGC_SUCCESS) my_stream %p",
+                 state->mype, state->my_stream);
+            HGCHECK(nvshmemi_hggc_syms, hgCtxGetCurrent(&state->cucontext));
+            INFO(NVSHMEM_INIT,
+                 "in get_cucontext, queried and saved context for device: %d context: %p", hgdevice,
+                 state->cucontext);
+        }
+
+        if (nvshmemi_hggc_driver_version >= 12010) {
+            unsigned int flags;
+            HGASSERTAPIAVAILABLE(nvshmemi_hggc_syms, hgCtxSetFlags);
+            HGCHECK(nvshmemi_hggc_syms, hgCtxGetFlags(&flags));
+            HGCHECK(nvshmemi_hggc_syms, hgCtxSetFlags(flags | HG_CTX_SYNC_MEMOPS));
+        }
+
+        if (nvshmemi_hggc_driver_version >= 12000) {
+            HGASSERTAPIAVAILABLE(nvshmemi_hggc_syms, hgLibraryGetGlobal);
+        }
+
+        status = NVSHMEMX_SUCCESS;
+
+        // identify device id
+        int count;
+        HGdevice curr_device;
+        HGGC_RUNTIME_CHECK(hggcGetDeviceCount(&count));
+
+        for (int i = 0; i < count; i++) {
+            HGCHECK(nvshmemi_hggc_syms, hgDeviceGet(&curr_device, i));
+            if (curr_device == hgdevice) {
+                state->device_id = i;
+                break;
+            }
+        }
+        HGGC_RUNTIME_CHECK(hggcDeviceGetStreamPriorityRange(&leastPriority, &greatestPriority));
+        HGGC_RUNTIME_CHECK(hggcStreamCreateWithPriority(&state->my_stream, hggcStreamNonBlocking,
+                                                        greatestPriority));
+        INFO(NVSHMEM_INIT, "[%d] Created stream %p for device %d", state->mype, state->my_stream,
+             state->device_id);
+    }
+out:
+    return status;
+}
+
+int nvshmemi_setup_stream_priorities(nvshmemi_state_t *state) {
+    int status = 0;
+    int leastPriority, greatestPriority;
+
+    HGGC_RUNTIME_CHECK(hggcDeviceGetStreamPriorityRange(&leastPriority, &greatestPriority));
+    HGGC_RUNTIME_CHECK(
+        hggcStreamCreateWithPriority(&state->my_stream, hggcStreamNonBlocking, greatestPriority));
+
+    return status;
+}
+
+int nvshmemi_teardown_handles(nvshmemi_state_t *state) {
+    INFO(NVSHMEM_INIT, "In nvshmemi_teardown_handles");
+    int status = 0;
+    free(state->selected_transport_for_rma);
+    free(state->selected_transport_for_amo);
+    for (int i = 0; i < nvshmemi_options.MAX_PEER_STREAMS; i++) {
+        HGGC_RUNTIME_CHECK_GOTO(hggcStreamDestroy(state->custreams[i]), status, out);
+        HGGC_RUNTIME_CHECK_GOTO(hggcEventDestroy(state->cuevents[i]), status, out);
+    }
+out:
+    return status;
+}
+
+static int nvshmemi_setup_nvshmem_handles(nvshmemi_state_t *state) {
+    int status = 0;
+    int dev_attr = 0;
+    /* TODO: We should really check all of these allocations. */;
+    state->selected_transport_for_rma = (int *)calloc(state->npes, sizeof(int));
+    state->selected_transport_for_amo = (int *)calloc(state->npes, sizeof(int));
+    HGGC_RUNTIME_CHECK(hggcDeviceGetAttribute(
+        &dev_attr, hggcDevAttrCanUseHostPointerForRegisteredMem, state->device_id));
+    state->host_memory_registration_supported =
+        dev_attr & hggcDevAttrCanUseHostPointerForRegisteredMem;
+
+    for (int pe = 0; pe < state->npes; pe++) {
+        state->selected_transport_for_rma[pe] = -1;
+        state->selected_transport_for_amo[pe] = -1;
+    }
+    int tbitmap;
+    for (int i = 0; i < state->npes; i++) {
+        bool amo_initialized = false, rma_initialized = false;
+        tbitmap = state->transport_bitmap;
+        for (int j = 0; j < state->num_initialized_transports; j++) {
+            if (!(state->transports[j])) {
+                tbitmap >>= 1;
+                continue;
+            }
+
+            if (tbitmap & 1) {
+                if (!rma_initialized &&
+                    nvshmemi_transport_cap_support_rma(nvshmemi_state->transports[j]->cap[i])) {
+                    rma_initialized = true;
+                    state->selected_transport_for_rma[i] = j;
+                }
+
+                if (!amo_initialized &&
+                    nvshmemi_transport_cap_support_amo(nvshmemi_state->transports[j]->cap[i])) {
+                    amo_initialized = true;
+                    state->selected_transport_for_amo[i] = j;
+                }
+            }
+            tbitmap >>= 1;
+        }
+    }
+
+    return status;
+}
+
+static bool has_nvswitch() {
+    void *hgml_handle = nullptr;
+    struct hgml_function_table hgml_ftable;
+    bool has_nvswitch = false;
+    hgmlFieldValue_t fv;
+    int dev;
+    HGdevice cu_dev;
+    HGGC_RUNTIME_CHECK(hggcGetDevice(&dev));
+    HGCHECK(nvshmemi_hggc_syms, hgDeviceGet(&cu_dev, dev));
+
+    char pciBusId[] = "00000000:00:00.0";
+    HGGC_RUNTIME_CHECK(hggcDeviceGetPCIBusId(pciBusId, sizeof(pciBusId), dev));
+    hgmlDevice_t hgml_dev;
+
+    /* start HGML Library */
+    nvshmemi_hgml_ftable_init(&hgml_ftable, &hgml_handle);
+
+    HGML_CHECK(hgml_ftable.hgmlInit());
+
+    HGML_CHECK(hgml_ftable.hgmlDeviceGetHandleByPciBusId(pciBusId, &hgml_dev));
+
+    fv.fieldId = HGML_FI_DEV_ICNSWITCH_CONNECTED_LINK_COUNT;
+    HGML_CHECK(hgml_ftable.hgmlDeviceGetFieldValues(hgml_dev, 1, &fv));
+    has_nvswitch = fv.value.uiVal > 0;
+
+    HGML_CHECK(hgml_ftable.hgmlShutdown());
+    nvshmemi_hgml_ftable_fini(&hgml_ftable, &hgml_handle);
+
+    return has_nvswitch;
+}
+
+static int nvshmemi_setup_hggc_handles(nvshmemi_state_t *state) {
+    int status = 0;
+    if ((has_nvswitch() && !nvshmemi_options.MAX_PEER_STREAMS_provided) ||
+        nvshmemi_options.MAX_PEER_STREAMS <= 0) {
+        nvshmemi_options.MAX_PEER_STREAMS = 1;
+        INFO(NVSHMEM_INIT, "NVSHMEM has set MAX_PEER_STREAMS to 1");
+    }
+    state->custreams =
+        (hggcStream_t *)malloc(nvshmemi_options.MAX_PEER_STREAMS * sizeof(hggcStream_t));
+    state->cuevents =
+        (hggcEvent_t *)malloc(nvshmemi_options.MAX_PEER_STREAMS * sizeof(hggcEvent_t));
+    state->active_internal_streams =
+        (bool *)calloc(nvshmemi_options.MAX_PEER_STREAMS, sizeof(bool));
+    int leastPriority, greatestPriority;
+    HGGC_RUNTIME_CHECK(hggcDeviceGetStreamPriorityRange(&leastPriority, &greatestPriority));
+    for (int i = 0; i < nvshmemi_options.MAX_PEER_STREAMS; i++) {
+        HGGC_RUNTIME_CHECK_GOTO(hggcStreamCreateWithPriority(
+                                    &state->custreams[i], hggcStreamNonBlocking, greatestPriority),
+                                status, out);
+        HGGC_RUNTIME_CHECK_GOTO(
+            hggcEventCreateWithFlags(&state->cuevents[i], hggcEventDisableTiming), status, out);
+    }
+out:
+    return status;
+}
+
+static bool trimNewline(char *str) {
+    size_t len = strlen(str);
+    if (len > 0 && str[len - 1] == '\n') {
+        str[len - 1] = '\0';
+    }
+    return strlen(str) > 0;
+}
+
+static bool mpsServerRunning(int *serverPID) {
+    const int lineSize = 256;
+    char line[lineSize];
+    int ret;
+    bool status = false;
+    bool serverExist = false;
+
+    FILE *output = popen("echo get_server_list | nvidia-hggc-mps-control 2> /dev/null", "r");
+    if (!output) {
+        INFO(NVSHMEM_INIT, "popen retuned NULL");
+        return false;
+    }
+
+    while (fgets(line, lineSize, output) != NULL) {
+        serverExist = true;
+    }
+
+    ret = pclose(output);
+    status = (ret != -1) && WIFEXITED(ret) && (WEXITSTATUS(ret) == 0);
+    if (!status) {
+        INFO(NVSHMEM_INIT, "pclose retuned error");
+        return false;
+    }
+
+    if (!serverExist) {
+        return false;
+    }
+
+    if (!trimNewline(line)) {
+        return false;
+    }
+
+    if (serverPID) {
+        std::stringstream ss(line);
+        int result;
+        ss >> result;
+        *serverPID = result;
+    }
+
+    return true;
+}
+
+static bool get_mps_server_active_thread_percentage(float *percentage) {
+    FILE *output;
+    const int lineSize = 256;
+    char line[lineSize];
+    int ret;
+    char *retstr = NULL;
+    bool status = false;
+    std::stringstream cmd;
+    int serverPID;
+    /* one PE per node queries the control daemon */
+    if (nvshmemi_state->mype == nvshmemi_team_node->start) {
+        if (!mpsServerRunning(&serverPID)) {
+            return false;
+        }
+
+        cmd << "echo get_active_thread_percentage " << serverPID << " | nvidia-hggc-mps-control";
+        output = popen(cmd.str().c_str(), "r");
+
+        if (!output) {
+            return false;
+        }
+
+        retstr = fgets(line, lineSize, output);
+
+        ret = pclose(output);
+        status = (ret != -1) && WIFEXITED(ret) && (WEXITSTATUS(ret) == 0);
+        if (!status || retstr == NULL) {
+            return false;
+        }
+
+        if (!trimNewline(line)) {
+            return false;
+        }
+
+        if (percentage) {
+            int result;
+            std::stringstream ss(line);
+            ss >> result;
+            *percentage = result;
+        }
+    }
+    float *scratch = (float *)malloc(sizeof(float) * nvshmemi_state->npes);
+    /* for lack of a better available bootstrap collective, using allagther */
+    status = nvshmemi_boot_handle.allgather((void *)percentage, (void *)scratch, sizeof(float),
+                                            &nvshmemi_boot_handle);
+
+    if (percentage) {
+        *percentage = scratch[nvshmemi_team_node->start];
+    }
+
+    free(scratch);
+
+    return true;
+}
+
+static int nvshmemi_determine_mpg_support_level() {
+    int status = 0;
+    bool is_mps_server_running = false;
+    if (nvshmemi_state->mype == nvshmemi_team_node->start) {
+        is_mps_server_running = mpsServerRunning(NULL);
+    }
+    bool *scratch = (bool *)malloc(sizeof(bool) * nvshmemi_state->npes);
+    /* for lack of a better available bootstrap collective, using allagther */
+    status = nvshmemi_boot_handle.allgather((void *)&is_mps_server_running, (void *)scratch,
+                                            sizeof(bool), &nvshmemi_boot_handle);
+    is_mps_server_running = scratch[nvshmemi_team_node->start];
+    free(scratch);
+
+    if (!is_mps_server_running) {
+        INFO(NVSHMEM_INIT,
+             "Multiple PEs per GPU (MPG) detected but MPS is not running. "
+             "Hence limited MPG support is available");
+        nvshmemi_is_limited_mpg_run = 1;
+    } else {
+        float active_thread_percentage = 0;
+        bool success = get_mps_server_active_thread_percentage(&active_thread_percentage);
+        if (!success) {
+            INFO(NVSHMEM_INIT, "failed in get_mps_server_active_thread_percentage");
+            exit(-1);
+        }
+        char *env = getenv("HGGC_MPS_ACTIVE_THREAD_PERCENTAGE");
+        if (env) active_thread_percentage = atof(env);
+
+        float *active_percentages = (float *)malloc(sizeof(float) * nvshmemi_state->npes);
+        status = nvshmemi_boot_handle.allgather((void *)&active_thread_percentage,
+                                                (void *)active_percentages, sizeof(float),
+                                                &nvshmemi_boot_handle);
+        float total_percentage = 0;
+        for (int i = 0; i < nvshmemi_team_same_gpu->size; i += 1) {
+            total_percentage +=
+                *((float *)active_percentages +
+                  nvshmemi_team_translate_pe_to_team_world_wrap(nvshmemi_team_same_gpu, i));
+        }
+        if (total_percentage <= 100.0 ||
+            nvshmemi_options.IGNORE_HGGC_MPS_ACTIVE_THREAD_PERCENTAGE) {
+            nvshmemi_is_limited_mpg_run = 0;
+            INFO(NVSHMEM_INIT,
+                 "Multiple PEs per GPU (MPG) detected, MPS is also available, "
+                 "and either active thread percentages for PEs on the same GPU add "
+                 "up to be <= 100 or user has requested to ignore active thread percentage. "
+                 "Hence full MPG support is available. If active thread percentage "
+                 "adds to be more than 100, NVSHMEM synchronizing APIs might deadlock.");
+        } else {
+            nvshmemi_is_limited_mpg_run = 1;
+            INFO(NVSHMEM_INIT,
+                 "Multiple PEs per PU (MPG) detected, MPS is also available, "
+                 "but active thread percentages for PEs on the same GPU add "
+                 "up to be greater than 100. Hence limited MPG support is available");
+        }
+        free(active_percentages);
+    }
+    return status;
+}
+
+static int nvshmemi_setup_limited_mpg_support() {
+    int status = 0;
+    nvshmemi_mps_shmdata *shm = NULL;
+    nvshmemi_shared_memory_info_t *info = &nvshmemi_state->shm_info;
+    hggcEvent_t event;
+    int counter = 0;
+
+    /* Ensure supported MPS runs */
+    /* Do reduction to check to that each GPU has same stride and size for team_same_gpu */
+    int ret = snprintf(shm_name, 100, "mps_shm_%d", nvshmemi_team_same_gpu->start);
+    if (ret < 0) {
+        INFO(NVSHMEM_INIT, "snprintf failed");
+        return ret;
+    }
+
+    if (nvshmemi_team_same_gpu->start == nvshmemi_state->mype) {
+        if (shared_memory_create(shm_name, sizeof(nvshmemi_mps_shmdata), info) != 0) {
+            NVSHMEMI_ERROR_EXIT("Failed to create shared memory slab\n");
+        }
+    }
+    status = nvshmemi_boot_handle.barrier(&nvshmemi_boot_handle);
+    if (nvshmemi_team_same_gpu->start != nvshmemi_state->mype) {
+        if (shared_memory_open(shm_name, sizeof(nvshmemi_mps_shmdata), info) != 0) {
+            NVSHMEMI_ERROR_EXIT("Failed to open shared memory slab\n");
+        }
+    }
+
+    shm = (nvshmemi_mps_shmdata *)info->addr;
+    if (nvshmemi_team_same_gpu->start == nvshmemi_state->mype) {
+        shm->nprocesses = nvshmemi_team_same_gpu->size;
+        shm->barrier = 0;
+        shm->sense = 0;
+    }
+    HGGC_RUNTIME_CHECK(hggcEventCreate(&nvshmemi_state->mps_event,
+                                       hggcEventDisableTiming | hggcEventInterprocess));
+    HGGC_RUNTIME_CHECK(hggcIpcGetEventHandle(
+        (hggcIpcEventHandle_t *)&shm->event_handle[nvshmemi_team_same_gpu->my_pe],
+        nvshmemi_state->mps_event));
+
+    std::atomic_thread_fence(std::memory_order_seq_cst);  // flush the data
+    status = nvshmemi_boot_handle.barrier(&nvshmemi_boot_handle);
+    NVSHMEMI_NZ_ERROR_JMP(status, NVSHMEMX_ERROR_INTERNAL, out, "bootstrap barrier failed \n");
+
+    for (int i = 0; i < nvshmemi_team_same_gpu->size; i++) {
+        if (i == nvshmemi_team_same_gpu->my_pe) continue;
+        HGGC_RUNTIME_CHECK(
+            hggcIpcOpenEventHandle(&event, *(hggcIpcEventHandle_t *)&shm->event_handle[i]));
+        nvshmemi_state->same_gpu_other_pe_mps_events[counter++] = event;
+    }
+
+out:
+    return status;
+}
+
+static int nvshmemi_mpg_finalize() {
+    shared_memory_close(shm_name, &nvshmemi_state->shm_info);
+    HGGC_RUNTIME_CHECK(hggcEventDestroy(nvshmemi_state->mps_event));
+    nvshmemi_is_mpg_run = false;
+    return 0;
+}
+
+static int nvshmemi_query_hggc_attributes() {
+    int status = NVSHMEMX_SUCCESS;
+    HGresult HGresult;
+    int gdrdma_vmm = false, vmm_support = false;
+    HGdevice device;
+
+    status = HGPFN(nvshmemi_hggc_syms, hgCtxGetDevice)(&device);
+    NVSHMEMI_HG_NZ_ERROR_JMP(nvshmemi_hggc_syms, status, NVSHMEMX_ERROR_GPU_NOT_SELECTED, out, "hgCtxGetDevice failed \n");
+
+    HGresult = HGPFN(nvshmemi_hggc_syms, hgDeviceGetAttribute)(
+        &nvshmemi_can_use_hggc_64_bit_stream_memops,
+        (HGdevice_attribute)HG_DEVICE_ATTRIBUTE_CAN_USE_64_BIT_STREAM_MEM_OPS, device);
+    if (HGresult != HGGC_SUCCESS) {
+        nvshmemi_can_use_hggc_64_bit_stream_memops = false;
+        HGGC_RUNTIME_CHECK(hggcGetLastError());
+    }
+
+    HGresult = HGPFN(nvshmemi_hggc_syms, hgDeviceGetAttribute)(
+        &nvshmemi_can_flush_remote_writes,
+        (HGdevice_attribute)HG_DEVICE_ATTRIBUTE_CAN_FLUSH_REMOTE_WRITES, device);
+    if (HGresult != HGGC_SUCCESS) {
+        nvshmemi_can_flush_remote_writes = false;
+        HGGC_RUNTIME_CHECK(hggcGetLastError());
+    }
+
+    HGresult = HGPFN(nvshmemi_hggc_syms, hgDeviceGetAttribute)(
+        &vmm_support, (HGdevice_attribute)HG_DEVICE_ATTRIBUTE_VIRTUAL_MEMORY_MANAGEMENT_SUPPORTED,
+        device);
+    if (HGresult != HGGC_SUCCESS) {
+        vmm_support = false;
+        HGGC_RUNTIME_CHECK(hggcGetLastError());
+    }
+
+    HGresult = HGPFN(nvshmemi_hggc_syms, hgDeviceGetAttribute)(
+        &gdrdma_vmm,
+        (HGdevice_attribute)HG_DEVICE_ATTRIBUTE_GPU_DIRECT_RDMA_WITH_HGGC_VMM_SUPPORTED, device);
+    if (HGresult != HGGC_SUCCESS) {
+        gdrdma_vmm = false;
+        HGGC_RUNTIME_CHECK(hggcGetLastError());
+    }
+
+    nvshmemi_is_vmm_supported = gdrdma_vmm && vmm_support;
+out:
+    return status;
+}
+
+int nvshmemi_common_init(nvshmemi_state_t *state, nvshmemx_init_attr_t *attr) {
+    int status = 0;
+    void *dev_state_ptr = NULL;
+    void *transport_dev_state_ptr = NULL;
+    bool nvshmemi_use_hggc_vmm = 0;
+    cpu_set_t my_set;
+    CPU_ZERO(&my_set);
+
+    if (nvshmemi_device_state.nvshmemi_is_nvshmem_initialized) return 0;
+
+    if (!nvshmemi_hggc_syms) {
+        nvshmemi_hggc_syms =
+            (struct nvshmemi_hggc_fn_table *)calloc(1, sizeof(struct nvshmemi_hggc_fn_table));
+        NVSHMEMI_NULL_ERROR_JMP(nvshmemi_hggc_syms, status, NVSHMEMX_ERROR_OUT_OF_MEMORY, out,
+                                "Unable to allocate hggc function table.\n");
+    }
+
+    status = nvshmemi_hggc_library_init(nvshmemi_hggc_syms);
+    NZ_DEBUG_JMP(status, NVSHMEMX_ERROR_INTERNAL, out, "nvshmem hggc library init failed \n");
+
+    HGGC_RUNTIME_CHECK(hggcDriverGetVersion(&nvshmemi_hggc_driver_version));
+    if (strncasecmp(nvshmemi_options.HEAP_KIND, "SYSMEM", 100) == 0) {
+        nvshmemi_device_state.symmetric_heap_kind = NVSHMEMI_HEAP_KIND_SYSMEM;
+        INFO(NVSHMEM_INIT, "NVSHMEM symmetric heap kind = SYSMEM selected");
+    } else {
+        nvshmemi_device_state.symmetric_heap_kind = NVSHMEMI_HEAP_KIND_VIDMEM;
+        INFO(NVSHMEM_INIT, "NVSHMEM symmetric heap kind = DEVICE selected");
+    }
+
+    if (nvshmemi_options.ENABLE_RAIL_OPT == 1) {
+        /* Check if npes_node is same on all nodes */
+        int *npes_node_all = (int *)malloc(sizeof(int) * nvshmemi_boot_handle.pg_size);
+        status = nvshmemi_boot_handle.allgather((void *)&nvshmemi_boot_handle.npes_node,
+                                                (void *)npes_node_all, sizeof(int),
+                                                &nvshmemi_boot_handle);
+        int i;
+        for (i = 1; i < nvshmemi_boot_handle.pg_size; i++) {
+            if (npes_node_all[i] != npes_node_all[i - 1]) {
+                nvshmemi_device_state.enable_rail_opt = 0;
+                INFO(NVSHMEM_INIT,
+                     "Rail Optimization requested, but npes_node not same for all nodes."
+                     "Disabling rail optimization.");
+                break;
+            }
+        }
+        free(npes_node_all);
+
+        if (i == nvshmemi_boot_handle.pg_size &&
+            nvshmemi_device_state.symmetric_heap_kind == NVSHMEMI_HEAP_KIND_SYSMEM) {
+            nvshmemi_device_state.enable_rail_opt = 1;
+            INFO(NVSHMEM_INIT, "Enabling Rail Optimization");
+        } else {
+            INFO(NVSHMEM_INIT,
+                 "Rail optimization not supported for symmetric heap in device memory");
+        }
+    }
+
+    status = nvshmemi_get_cucontext(state, attr);
+    if (status != NVSHMEMI_SUCCESS) {
+        status = NVSHMEMI_GET_CUCTX_FAILED;
+        NVSHMEMI_DEBUG_PRINT("nvshmem get cucontext failed");
+        goto out;
+    }
+
+    status = nvshmemi_query_hggc_attributes();
+    NVSHMEMI_NZ_ERROR_JMP(status, NVSHMEMX_ERROR_INTERNAL, out,
+                          "nvshmem_query_hggc_attributes() failed\n");
+
+    /* Pin to NUMA-local CPUs for this GPU before heap allocation */
+    nvshmemi_apply_cpu_affinity(state);
+
+    if (nvshmemi_options.DISABLE_HGGC_VMM == 0 && nvshmemi_is_vmm_supported &&
+        nvshmemi_device_state.symmetric_heap_kind == NVSHMEMI_HEAP_KIND_VIDMEM) {
+        nvshmemi_use_hggc_vmm = 1;
+    } else {
+        INFO(NVSHMEM_INIT,
+             "HGGC or user has disabled support for HGGC VMM. Falling back to hggcMalloc\n");
+        nvshmemi_use_hggc_vmm = 0;
+    }
+
+    if (nvshmemi_use_hggc_vmm &&
+        nvshmemi_hggc_driver_version < 12050) {  // stream mem ops could not be used with VMM memory
+                                                 // until HGGC 12.5 because of a bug in HGGC driver
+        nvshmemi_can_use_hggc_64_bit_stream_memops = false;
+    }
+
+    if (!nvshmemi_can_use_hggc_64_bit_stream_memops) {
+        INFO(NVSHMEM_INIT, "HGGC 64-bit stream memops support is not available");
+    }
+
+#ifdef NVSHMEM_GPUNETIO_SUPPORT
+    if (nvshmemi_options.GPUNETIO_ENABLE_GDAKI == 1) {
+        nvshmem_selected_device_transport = NVSHMEMI_DEVICE_TRANSPORT_TYPE_GPUNETIO_GDAKI;
+    }
+#endif
+#ifdef NVSHMEM_IBGDA_SUPPORT
+    if (nvshmemi_options.IB_ENABLE_IBGDA == 1) {
+        nvshmem_selected_device_transport = NVSHMEMI_DEVICE_TRANSPORT_TYPE_IBGDA;
+    }
+#endif
+
+    /* Context needs to be retrieved and memops flag need to be applied before heap is initialized
+     */
+    nvshmemi_init_symmetric_heap(state, nvshmemi_use_hggc_vmm,
+                                 nvshmemi_device_state.symmetric_heap_kind);
+
+    /* Detect NVLS support before increasing max teams count for NVLS capable platform
+     * Depends on heap type being discovered aprior
+     */
+    status = nvshmemi_detect_nvls_support(state);
+    NVSHMEMI_NZ_ERROR_JMP(status, NVSHMEMX_ERROR_INTERNAL, out,
+                          "nvshmemi_detect_nvls_support() failed\n");
+
+    /* Set max teams before reserving heap */
+    status = nvshmemi_set_max_teams();
+    NVSHMEMI_NZ_ERROR_JMP(status, NVSHMEMX_ERROR_INTERNAL, out, "Requested too many teams.\n");
+
+    status = nvshmemi_get_device_state_ptrs(&dev_state_ptr, &transport_dev_state_ptr);
+    NVSHMEMI_NZ_ERROR_JMP(status, NVSHMEMX_ERROR_INVALID_VALUE, out,
+                          "Unable to get device symbols.\n");
+
+    status = register_state_ptr(dev_state_ptr, nvshmemi_get_device_state_symbol_size(),
+                                transport_dev_state_ptr);
+    NVSHMEMI_NZ_ERROR_JMP(status, NVSHMEMX_ERROR_INVALID_VALUE, out,
+                          "Invalid context pointer passed to nvshmemid_hostlib_init_attr.\n");
+
+    status = nvshmemi_detect_same_device(state);
+    NZ_DEBUG_JMP(status, NVSHMEMX_ERROR_INTERNAL, out, "nvshmem detect same device failed \n");
+
+    status = nvshmemi_setup_stream_priorities(state);
+    NVSHMEMI_NZ_ERROR_JMP(status, NVSHMEMX_ERROR_INTERNAL, out,
+                          "nvshmem setup stream priorities failed \n");
+
+    status = nvshmemi_coll_common_cpu_init();
+    NVSHMEMI_NZ_ERROR_JMP(status, NVSHMEMX_ERROR_INTERNAL, out, "cpu collective setup failed \n");
+
+    status = state->heap_obj->reserve_heap();
+    NVSHMEMI_NZ_ERROR_JMP(status, NVSHMEMX_ERROR_INTERNAL, out,
+                          "nvshmem reserve static heaps failed \n");
+
+    /* nvshmemi_transport_init() will only fail if no transports including P2P are available */
+    status = nvshmemi_transport_init(state);
+    NVSHMEMI_NZ_ERROR_JMP(status, NVSHMEMX_ERROR_INTERNAL, out, "nvshmem transport init failed \n");
+
+    status = nvshmemi_build_transport_map(state);
+    NVSHMEMI_NZ_ERROR_JMP(status, NVSHMEMX_ERROR_INTERNAL, out, "building transport map failed \n");
+
+    status = nvshmemi_setup_hggc_handles(state);
+    NVSHMEMI_NZ_ERROR_JMP(status, NVSHMEMX_ERROR_INTERNAL, out, "hggc handles setup failed \n");
+
+    status = nvshmemi_setup_nvshmem_handles(state);
+    NVSHMEMI_NZ_ERROR_JMP(status, NVSHMEMX_ERROR_INTERNAL, out, "nvshmem handles setup failed \n");
+
+    /* If we fail when setting up connections, we need to rebuild the transport map */
+    status = nvshmemi_setup_connections(state);
+    if (status != NVSHMEMX_SUCCESS) {
+        status = nvshmemi_build_transport_map(state);
+        NVSHMEMI_NZ_ERROR_JMP(status, NVSHMEMX_ERROR_INTERNAL, out,
+                              "building transport map failed \n");
+    }
+
+    status = state->heap_obj->setup_symmetric_heap();
+    NVSHMEMI_NZ_ERROR_JMP(status, NVSHMEMX_ERROR_INTERNAL, out,
+                          "nvshmem register static heaps failed \n");
+
+    nvshmemi_coll_common_cpu_check_ll128_availability();
+
+    status = nvshmemi_init_device_state(state);
+    NVSHMEMI_NZ_ERROR_JMP(status, NVSHMEMX_ERROR_INTERNAL, out,
+                          "nvshmem device state setup failed \n");
+
+    nvshmemi_update_device_state();
+    nvshmemi_device_state.nvshmemi_is_nvshmem_initialized = 1;
+
+    if (get_hggc_comp_cap() == 80) sailshmem_init_icn_dispatch_mask();
+
+    if (sched_getaffinity(0, sizeof(my_set), &my_set) == 0) {
+        int core_count = 0;
+
+        for (int i = 0; i < CPU_SETSIZE; i++) {
+            if (CPU_ISSET(i, &my_set)) core_count++;
+        }
+
+        if (core_count == 1) {
+            WARN("Proxy thread shares a core with the main PE, performance may be impacted");
+        }
+    }
+
+    status = nvshmemi_proxy_init(state, nvshmemi_proxy_level(state));
+    NVSHMEMI_NZ_ERROR_JMP(status, NVSHMEMX_ERROR_INTERNAL, out, "proxy initialization failed \n");
+
+    nvshmemi_boot_handle.barrier(&nvshmemi_boot_handle);
+    status = nvshmemi_team_init();
+    NVSHMEMI_NZ_ERROR_JMP(status, NVSHMEMX_ERROR_INTERNAL, out, "team setup failed \n");
+
+    nvshmemi_boot_handle.barrier(&nvshmemi_boot_handle);
+
+    if (nvshmemi_is_mpg_run) {
+        status = nvshmemi_determine_mpg_support_level();
+        NVSHMEMI_NZ_ERROR_JMP(status, NVSHMEMX_ERROR_INTERNAL, out,
+                              "call to nvshmemi_determine_mpg_support_level failed \n");
+    }
+
+    if (nvshmemi_is_limited_mpg_run) {
+        status = nvshmemi_setup_limited_mpg_support();
+        NVSHMEMI_NZ_ERROR_JMP(status, NVSHMEMX_ERROR_INTERNAL, out, "mps setup failed \n");
+    }
+    nvshmemi_boot_handle.barrier(&nvshmemi_boot_handle);
+    HGGC_RUNTIME_CHECK_GOTO(
+        hggcMemcpy(heap_base_array_dptr, (const void *)state->heap_obj->get_local_pe_base(),
+                   sizeof(void *) * state->npes, hggcMemcpyHostToDevice),
+        status, out);
+    // Reset job_connectivity.
+    status = set_job_connectivity(state);
+    NVSHMEMI_NZ_ERROR_JMP(status, NVSHMEMX_ERROR_INTERNAL, out, "set_job_connectivity failed \n");
+
+    nvshmemi_update_device_state();
+    nvshmemi_is_device_state_ready = 1;
+
+    nvshmemi_barrier_all();
+out:
+    return status;
+}
+
+int nvshmemi_try_common_init(nvshmemi_state_t *state, nvshmemx_init_attr_t *attr) {
+    int status = 0;
+
+    status = nvshmemi_common_init(state, attr);
+    if (status == NVSHMEMI_GET_CUCTX_FAILED) {
+        INFO(NVSHMEM_INIT, "nvshmemi_common_init failed, continuing");
+        status = 0;
+    }
+
+    return status;
+}
+
+int nvshmemi_check_state_and_init() {
+    if (!nvshmemi_device_state.nvshmemi_is_nvshmem_bootstrapped) {
+        NVSHMEMI_DEBUG_PRINT("nvshmem API called before nvshmem_init \n");
+        return NVSHMEMI_NOT_BOOTSTRAPPED;
+    }
+    if (!nvshmemi_device_state.nvshmemi_is_nvshmem_initialized) {
+        int ret = nvshmemi_common_init(nvshmemi_state);
+        if (ret) {
+            NVSHMEMI_DEBUG_PRINT("nvshmem initialization failed, exiting \n");
+            return ret;
+        }
+    }
+    return NVSHMEMI_SUCCESS;
+}
+
+int nvshmemid_init_status() {
+    if (!nvshmemi_device_state.nvshmemi_is_nvshmem_bootstrapped)
+        return NVSHMEM_STATUS_NOT_INITIALIZED;
+    else if (!nvshmemi_device_state.nvshmemi_is_nvshmem_initialized)
+        return NVSHMEM_STATUS_IS_BOOTSTRAPPED;
+    else if (!nvshmemi_is_mpg_run)
+        return NVSHMEM_STATUS_IS_INITIALIZED;
+    else if (nvshmemi_is_limited_mpg_run)
+        return NVSHMEM_STATUS_LIMITED_MPG;
+    else
+        return NVSHMEM_STATUS_FULL_MPG;
+}
+
+int nvshmemx_init_status() { return nvshmemid_init_status(); }
+
+int sailshmemx_ibgda_has_write_imm_recv_qps(void) {
+#ifdef NVSHMEM_IBGDA_SUPPORT
+    return nvshmemi_device_state.nvshmemi_is_nvshmem_initialized &&
+           nvshmemi_device_state.ibgda_is_initialized &&
+           nvshmemi_ibgda_device_state.has_write_imm_recv_qps;
+#else
+    return 0;
+#endif
+}
+
+int nvshmemid_proxy_channel_version(void) { return NVSHMEMI_PROXY_CHANNEL_VERSION; }
+
+int nvshmemid_hostlib_init_attr(int requested, int *provided, unsigned int bootstrap_flags,
+                                nvshmemx_init_attr_t *attr,
+                                nvshmemi_version_t nvshmem_device_lib_version,
+                                nvshmemx_device_lib_init_cb cb) {
+    int status = 0;
+
+    if (nvshmemi_is_version_compatible(nvshmemi_host_lib_version, nvshmem_device_lib_version) !=
+        0) {
+        printf(
+            "NVSHMEM device library version (%d.%d.%d) does not match with NVSHMEM host library "
+            "version (%d.%d.%d)\n",
+            nvshmem_device_lib_version.major, nvshmem_device_lib_version.minor,
+            nvshmem_device_lib_version.patch, nvshmemi_host_lib_version.major,
+            nvshmemi_host_lib_version.minor, nvshmemi_host_lib_version.patch);
+        return 1;
+    }
+
+    if (!nvshmemi_device_state.nvshmemi_is_nvshmem_bootstrapped) {
+        nvshmemi_device_state = NVSHMEMI_DEVICE_HOST_STATE_INITIALIZER;
+#ifdef NVSHMEM_GPUNETIO_SUPPORT
+        if (nvshmem_selected_device_transport == NVSHMEMI_DEVICE_TRANSPORT_TYPE_GPUNETIO_GDAKI) {
+            nvshmemi_init_gpunetio_device_state(nvshmemi_gpunetio_device_state);
+        }
+#endif
+#ifdef NVSHMEM_IBGDA_SUPPORT
+        if (nvshmem_selected_device_transport == NVSHMEMI_DEVICE_TRANSPORT_TYPE_IBGDA) {
+            nvshmemi_init_ibgda_device_state(nvshmemi_ibgda_device_state);
+        }
+#endif
+    }
+
+    if (cb) {
+        registered_device_state_cb.emplace(cb);
+    } else {
+        nvshmemi_init_counter++;
+    }
+
+    if (!nvshmemi_device_state.nvshmemi_is_nvshmem_bootstrapped) {
+        nvshmemi_options_init();
+        if (nvshmemi_options.DEBUG_ATTACH_DELAY_provided) {
+            char hostname[1024];
+            nvshmemu_gethostname(hostname, 1024);
+            printf("application set to sleep for %d seconds after debug init. host:%s, PID: %d\n",
+                   nvshmemi_options.DEBUG_ATTACH_DELAY, hostname, getpid());
+        }
+        nvshmem_hgtx_init();
+        status = nvshmemi_bootstrap_preinit(bootstrap_flags);
+    }
+
+    HGTX_FUNC_RANGE_IN_GROUP(INIT);
+
+    if (!nvshmemi_device_state.nvshmemi_is_nvshmem_bootstrapped) {
+        nvshmemi_init_debug();
+
+        if (nvshmemi_options.DEBUG_ATTACH_DELAY) {
+            INFO(NVSHMEM_INIT,
+                 "sleeping for %d seconds. Now would be a good time to attach a debugger\n",
+                 nvshmemi_options.DEBUG_ATTACH_DELAY);
+            sleep(nvshmemi_options.DEBUG_ATTACH_DELAY);
+        }
+
+        status |= nvshmemi_bootstrap(bootstrap_flags, attr);
+        NVSHMEMI_NZ_ERROR_JMP(status, NVSHMEMX_ERROR_INTERNAL, out, "nvshmem_bootstrap failed \n");
+
+        nvshmemi_init_msg();
+
+        nvshmemi_device_state.nvshmemi_is_nvshmem_bootstrapped = true;
+        atexit(bootstrap_finalize);
+    }
+
+    if (!nvshmemi_device_state.nvshmemi_is_nvshmem_initialized) {
+        if (!nvshmemi_state) {
+            nvshmemi_state = (nvshmemi_state_t *)calloc(1, sizeof(nvshmemi_state_t));
+            NVSHMEMI_NULL_ERROR_JMP(nvshmemi_state, status, NVSHMEMX_ERROR_INTERNAL, out,
+                                    "nvshmemi_init_thread/calloc failed \n");
+            nvshmemi_init_nvshmemi_state(nvshmemi_state);
+        }
+
+        status = nvshmemi_try_common_init(nvshmemi_state, attr);
+        NVSHMEMI_NZ_ERROR_JMP(status, NVSHMEMX_ERROR_INTERNAL, out,
+                              "nvshmem common init failed \n");
+    } else {
+        status = nvshmemi_update_device_state();
+        NVSHMEMI_NZ_ERROR_JMP(status, NVSHMEMX_ERROR_INTERNAL, out,
+                              "nvshmem update device state failed \n");
+    }
+
+    *provided = NVSHMEM_THREAD_SERIALIZED;
+
+out:
+    return (status);
+}
+
+int nvshmemx_hostlib_init_attr(unsigned int flags, nvshmemx_init_attr_t *attr) {
+    int provided;
+
+    return nvshmemid_hostlib_init_attr(NVSHMEM_THREAD_SERIALIZED, &provided, flags, attr,
+                                       nvshmemi_host_lib_version, NULL);
+}
+
+void nvshmem_query_thread(int *provided) { *provided = NVSHMEM_THREAD_SERIALIZED; }
+
+#ifndef __HGGC_ARCH__
+void nvshmem_global_exit(int status) {
+    nvshmemi_device_state.nvshmemi_is_nvshmem_bootstrapped =
+        false; /* Set it to 0 so that atexit does not try to finalize_bootstrap */
+    /* We can't fix anything if the call to nvshmemi_proxy_finalize fails so don't check the error
+     * message. We need to stop the proxy thread before calling global exit to stop a race between
+     * the proxy and the atexit bootstrap_finalize function.
+     */
+    nvshmemi_proxy_finalize(nvshmemi_state);
+    /** Bootstraps like UID are agnostic of execution environment, so this API is optional */
+    if (nvshmemi_boot_handle.global_exit) nvshmemi_boot_handle.global_exit(status);
+}
+#endif
+
+void nvshmemid_hostlib_finalize(void *device_ctx, void *transport_device_ctx) {
+    HGTX_FUNC_RANGE_IN_GROUP(INIT);
+
+    int status = 0;
+    int pid = getpid();
+    void *dev_state_ptr;
+    void *transport_dev_state_ptr = NULL;
+
+    /* It is invalid to pass a NULL device ctx and a valid transport context */
+    if (device_ctx) {
+        status = unregister_state_ptr(device_ctx, transport_device_ctx);
+        NVSHMEMI_NZ_ERROR_JMP(status, NVSHMEMX_ERROR_INVALID_VALUE, out,
+                              "Invalid context pointer passed to nvshmemid_hostlib_finalize.\n");
+    }
+
+    nvshmemi_init_counter--;
+    if (nvshmemi_init_counter != 0) return;
+
+    nvshmemi_get_device_state_ptrs(&dev_state_ptr, &transport_dev_state_ptr);
+    NVSHMEMI_NULL_ERROR_JMP(dev_state_ptr, status, NVSHMEMX_ERROR_INVALID_VALUE, out,
+                            "Unable to query pointer information.\n");
+    status = unregister_state_ptr(dev_state_ptr, transport_dev_state_ptr);
+    if (status) {
+        INFO(NVSHMEM_INIT,
+             "Unable to "
+             "unregister internal state. finalized before initialization "
+             "complete\n");
+        status = 0;
+    }
+
+    INFO(NVSHMEM_INIT, "[%d] in nvshmem_finalize:", pid);
+
+    if (nvshmemi_device_state.nvshmemi_is_nvshmem_initialized) {
+        nvshmemi_barrier_all();
+        nvshmemx_quiet_on_stream(
+            nvshmemi_state->my_stream); /* wait for signal ops from barrier to complete */
+        status = hggcDeviceSynchronize();
+        NVSHMEMI_NZ_ERROR_JMP(status, NVSHMEMX_ERROR_INTERNAL, out,
+                              "Teams cleanup device synchronization failed \n");
+
+        /* barrier to ensure all previous ops are complete */
+        nvshmemi_boot_handle.barrier(&nvshmemi_boot_handle);
+
+        /* mps finalize */
+        if (nvshmemi_is_limited_mpg_run) {
+            status = nvshmemi_mpg_finalize();
+            NVSHMEMI_NZ_ERROR_JMP(status, NVSHMEMX_ERROR_INTERNAL, out, "MPS cleanup failed \n");
+        }
+
+        /* teams cleanup */
+        status = nvshmemi_team_finalize();
+        NVSHMEMI_NZ_ERROR_JMP(status, NVSHMEMX_ERROR_INTERNAL, out, "Teams cleanup failed \n");
+
+        /*cleaning up proxy*/
+        if (nvshmemi_proxy_level(nvshmemi_state)) {
+            status = nvshmemi_proxy_finalize(nvshmemi_state);
+            NVSHMEMI_NZ_ERROR_JMP(status, NVSHMEMX_ERROR_INTERNAL, out, "proxy cleanup failed \n");
+        }
+
+        /* collective cleanup */
+        status = nvshmemi_coll_common_cpu_finalize();
+        NVSHMEMI_NZ_ERROR_JMP(status, NVSHMEMX_ERROR_INTERNAL, out,
+                              "CPU collectives cleanup failed \n");
+
+        status = nvshmemi_teardown_handles(nvshmemi_state);
+        NVSHMEMI_NZ_ERROR_JMP(status, NVSHMEMX_ERROR_INTERNAL, out, "handles cleanup failed \n");
+
+        status = nvshmemi_state->heap_obj->cleanup_symmetric_heap();
+        NVSHMEMI_NZ_ERROR_JMP(status, NVSHMEMX_ERROR_INTERNAL, out,
+                              "symmetric heap cleanup failed \n");
+
+        nvshmemi_fini_symmetric_heap(nvshmemi_state);
+
+        status = nvshmemi_transport_finalize(nvshmemi_state);
+        NVSHMEMI_NZ_ERROR_JMP(status, NVSHMEMX_ERROR_INTERNAL, out,
+                              "nvshmem transport finalize failed \n");
+
+        /* Device cleanup */
+        if (nvshmemi_device_state.peer_heap_base_p2p)
+            HGGC_RUNTIME_CHECK(hggcFree(nvshmemi_device_state.peer_heap_base_p2p));
+        if (nvshmemi_device_state.peer_heap_base_remote)
+            HGGC_RUNTIME_CHECK(hggcFree(nvshmemi_device_state.peer_heap_base_remote));
+        if (nvshmemi_device_state.test_wait_any_start_idx_ptr)
+            HGGC_RUNTIME_CHECK(hggcFree(nvshmemi_device_state.test_wait_any_start_idx_ptr));
+        if (nvshmemi_device_state.tma_smem_bases)
+            HGGC_RUNTIME_CHECK(hggcFree(nvshmemi_device_state.tma_smem_bases));
+        if (nvshmemi_device_state.tma_smem_size)
+            HGGC_RUNTIME_CHECK(hggcFree(nvshmemi_device_state.tma_smem_size));
+#if defined(CFT_HANDLES_ENABLED)
+        if (nvshmemi_device_state.unicast_le_ids_)
+            HGGC_RUNTIME_CHECK(hggcFree(nvshmemi_device_state.unicast_le_ids_));
+#endif
+
+        /* cleanup state */
+        free(nvshmemi_state);
+
+        /* Multi-init Multi-fini*/
+        free(nvshmemi_default_session);
+        nvshmemi_default_session = nullptr;
+        if (bootstrap_mode == BOOTSTRAP_UID) {
+            bootstrap_finalize();
+            nvshmemi_device_state.nvshmemi_is_nvshmem_bootstrapped = false;
+        }
+
+        nvshmemi_state = NULL;
+        nvshmemi_device_state.nvshmemi_is_nvshmem_initialized = 0;
+        nvshmemi_is_device_state_ready = false;
+    } else
+        nvshmemi_boot_handle.barrier(&nvshmemi_boot_handle);
+
+out:
+    if (status) {
+        NVSHMEMI_ERROR_PRINT("aborting due to error in nvshmem_finalize \n");
+        exit(-1);
+    }
+}
+
+void nvshmemx_hostlib_finalize() { nvshmemid_hostlib_finalize(NULL, NULL); }
+
+static void nvshmemi_init_debug() {
+    const char *nvshmem_debug = nvshmemi_options.DEBUG;
+    if (!nvshmemi_options.DEBUG_provided && !nvshmemi_options.DEBUG_SUBSYS_provided) {
+        nvshmem_debug_level = NVSHMEM_LOG_NONE;
+    } else if (strcmp_case_insensitive(nvshmem_debug, "VERSION") == 0) {
+        nvshmem_debug_level = NVSHMEM_LOG_VERSION;
+    } else if (strcmp_case_insensitive(nvshmem_debug, "WARN") == 0) {
+        nvshmem_debug_level = NVSHMEM_LOG_WARN;
+    } else if (strcmp_case_insensitive(nvshmem_debug, "INFO") == 0) {
+        nvshmem_debug_level = NVSHMEM_LOG_INFO;
+    } else if (strcmp_case_insensitive(nvshmem_debug, "ABORT") == 0) {
+        nvshmem_debug_level = NVSHMEM_LOG_ABORT;
+    } else if (strcmp_case_insensitive(nvshmem_debug, "TRACE") == 0) {
+        nvshmem_debug_level = NVSHMEM_LOG_TRACE;
+    } else {
+        /* OpenSHMEM spec treats SHMEM_DEBUG as a boolean, enable INFO logging
+         * when user-supplied value does match one of the above. */
+        nvshmem_debug_level = NVSHMEM_LOG_INFO;
+    }
+
+    /* Parse the NVSHMEM_DEBUG_SUBSYS env var
+     * This can be a comma separated list such as INIT,COLL
+     * or ^INIT,COLL etc
+     */
+    /* Note: strtok will modify the string, operate on a copy */
+    char *nvshmem_debug_subsys = strdup(nvshmemi_options.DEBUG_SUBSYS);
+    if (nvshmem_debug_subsys != NULL) {
+        char *subsys = strtok(nvshmem_debug_subsys, ",");
+        while (subsys != NULL) {
+            int invert = 0;
+            uint64_t mask = 0;
+            if (subsys[0] == '^') {
+                invert = 1;
+                subsys++;
+            }
+            if (strcmp_case_insensitive(subsys, "INIT") == 0) {
+                mask = NVSHMEM_INIT;
+            } else if (strcmp_case_insensitive(subsys, "COLL") == 0) {
+                mask = NVSHMEM_COLL;
+            } else if (strcmp_case_insensitive(subsys, "P2P") == 0) {
+                mask = NVSHMEM_P2P;
+            } else if (strcmp_case_insensitive(subsys, "PROXY") == 0) {
+                mask = NVSHMEM_PROXY;
+            } else if (strcmp_case_insensitive(subsys, "TRANSPORT") == 0) {
+                mask = NVSHMEM_TRANSPORT;
+            } else if (strcmp_case_insensitive(subsys, "MEM") == 0) {
+                mask = NVSHMEM_MEM;
+            } else if (strcmp_case_insensitive(subsys, "BOOTSTRAP") == 0) {
+                mask = NVSHMEM_BOOTSTRAP;
+            } else if (strcmp_case_insensitive(subsys, "TOPO") == 0) {
+                mask = NVSHMEM_TOPO;
+            } else if (strcmp_case_insensitive(subsys, "UTIL") == 0) {
+                mask = NVSHMEM_UTIL;
+            } else if (strcmp_case_insensitive(subsys, "ALL") == 0) {
+                mask = NVSHMEM_ALL;
+            } else {
+                mask = 0;
+                WARN("Unrecognized value in DEBUG_SUBSYS: %s%s", invert ? "^" : "", subsys);
+            }
+            if (mask) {
+                if (invert)
+                    nvshmem_debug_mask &= ~mask;
+                else
+                    nvshmem_debug_mask |= mask;
+            }
+            subsys = strtok(NULL, ",");
+        }
+
+        free(nvshmem_debug_subsys);
+    }
+
+    /* Parse and expand the NVSHMEM_DEBUG_FILE path and
+     * then create the debug file. But don't bother unless the
+     * NVSHMEM_DEBUG level is > VERSION
+     */
+    const char *nvshmem_debug_filename = nvshmemi_options.DEBUG_FILE;
+    if (nvshmem_debug_level > NVSHMEM_LOG_VERSION && nvshmemi_options.DEBUG_FILE_provided) {
+        int c = 0;
+        char debugFn[PATH_MAX + 1] = "";
+        char *dfn = debugFn;
+        while (nvshmem_debug_filename[c] != '\0' && c < PATH_MAX) {
+            if (nvshmem_debug_filename[c++] != '%') {
+                *dfn++ = nvshmem_debug_filename[c - 1];
+                continue;
+            }
+            switch (nvshmem_debug_filename[c++]) {
+                case '%':  // Double %
+                    *dfn++ = '%';
+                    break;
+                case 'h':  // %h = hostname
+                    char hostname[1024];
+                    nvshmemu_gethostname(hostname, 1024);
+                    dfn += snprintf(dfn, PATH_MAX, "%s", hostname);
+                    break;
+                case 'p':  // %p = pid
+                    dfn += snprintf(dfn, PATH_MAX, "%d", getpid());
+                    break;
+                default:  // Echo everything we don't understand
+                    *dfn++ = '%';
+                    *dfn++ = nvshmem_debug_filename[c - 1];
+                    break;
+            }
+        }
+        *dfn = '\0';
+        if (debugFn[0] != '\0') {
+            FILE *file = fopen(debugFn, "w");
+            if (file != NULL) {
+                INFO(NVSHMEM_ALL, "DEBUG file is '%s'", debugFn);
+                nvshmem_debug_file = file;
+            }
+        }
+    }
+    pthread_mutex_init(&nvshmem_debug_output_lock, NULL);
+
+#ifdef NVSHMEM_TRACE
+    nvshmem_epoch = std::chrono::high_resolution_clock::now();
+#endif
+}
+
+static void nvshmemi_init_msg(void) {
+    if (0 == nvshmemi_boot_handle.pg_rank) {
+        if (nvshmemi_options.VERSION) printf("%s\n", NVSHMEM_VENDOR_STRING);
+
+#ifdef NVSHMEM_BUILD_P2P_ONLY
+        WARN(
+            "This NVSHMEM library was built with NVSHMEM_BUILD_P2P_ONLY=ON; "
+            "all remote transports and the device proxy are unavailable. "
+            "Only P2P peers are supported.");
+#endif
+
+        if (nvshmemi_options.DEBUG_provided) {
+            int runtimeVersion, driverVersion;
+            hggcError_t err;
+
+            printf("NVSHMEM configuration:\n");
+
+            printf("  %-28s %d\n", "HGGC API", HGGC_VERSION);
+
+            err = hggcRuntimeGetVersion(&runtimeVersion);
+            if (err != hggcSuccess) runtimeVersion = -1;
+            printf("  %-28s %d\n", "HGGC Runtime", runtimeVersion);
+
+            err = hggcDriverGetVersion(&driverVersion);
+            if (err != hggcSuccess) driverVersion = -1;
+            printf("  %-28s %d\n", "HGGC Driver", driverVersion);
+
+            printf("  %-28s %s %s\n", "Build Timestamp", __DATE__, __TIME__);
+
+            char *build_vars = nvshmemu_wrap(NVSHMEM_BUILD_VARS, NVSHMEMI_WRAPLEN, "\t", 0);
+            printf("  %-28s\n\t%s\n", "Build Variables",
+                   build_vars ? build_vars : "Error wrapping build vars");
+            free(build_vars);
+
+            printf("\n");
+        }
+
+        if (nvshmemi_options.INFO) {
+            nvshmemi_options_print(NVSHMEMI_OPTIONS_STYLE_INFO);
+            nvshmemi_boot_handle.show_info(&nvshmemi_boot_handle, BOOTSTRAP_OPTIONS_STYLE_INFO);
+        }
+    }
+
+    if (nvshmemi_options.DEBUG_provided || nvshmemi_options.DEBUG_SUBSYS_provided)
+        nvshmemu_debug_log_cpuset(NVSHMEM_INIT, "process");
+}
+
+int nvshmemi_proxy_level(nvshmemi_state_t *state) {
+    for (int i = 0; i < state->num_initialized_transports; i++) {
+        if (state->transports[i]->is_successfully_initialized) {
+            if (state->transports[i]->no_proxy) {
+                continue;
+            } else {
+                return NVSHMEMI_PROXY_FULL;
+            }
+        }
+    }
+
+    if (nvshmemi_options.DISABLE_LOCAL_ONLY_PROXY) {
+        return NVSHMEMI_PROXY_NONE;
+    }
+
+    return NVSHMEMI_PROXY_MINIMAL;
+}
+
+int set_job_connectivity(nvshmemi_state_t *state) {
+    int status;
+    int *job_connectivity_all;
+    bool proxy_ops_are_ordered = true;
+    int gpu_remote_atomics = false;
+
+    // determine job level connectivity among GPUs
+    nvshmemi_job_connectivity = NVSHMEMI_JOB_GPU_LDST_ATOMICS;
+    for (int i = 0; i < state->npes; i++) {
+        int peer_connectivity = NVSHMEMI_JOB_GPU_PROXY;
+        bool enforce_cst = false;
+        // for each PE, pick the best connectivity of any transport
+        for (int j = 0; j < state->num_initialized_transports; j++) {
+            if (state->transports[j]) {
+                if (state->transports[j]->cap[i] & NVSHMEM_TRANSPORT_CAP_MAP_GPU_ATOMICS) {
+                    peer_connectivity = (int)NVSHMEMI_JOB_GPU_LDST_ATOMICS;
+                } else if (state->transports[j]->cap[i] &
+                           (NVSHMEM_TRANSPORT_CAP_MAP_GPU_ST | NVSHMEM_TRANSPORT_CAP_MAP_GPU_LD)) {
+                    peer_connectivity = std::min(peer_connectivity, (int)NVSHMEMI_JOB_GPU_LDST);
+                } else if (state->transports[j]->cap[i] & (NVSHMEM_TRANSPORT_CAP_LOGICAL_ENDPOINT)) {
+                    // Treating handle accessible PEs as part of LDST connectivity
+                    peer_connectivity = std::min(peer_connectivity, (int)NVSHMEMI_JOB_GPU_LDST);
+                }
+#if defined(NVSHMEM_IBGDA_SUPPORT) || defined(NVSHMEM_GPUNETIO_SUPPORT)
+                else if (state->transports[j]->cap[i] &
+                         (NVSHMEM_TRANSPORT_CAP_GPU_WRITE | NVSHMEM_TRANSPORT_CAP_GPU_READ |
+                          NVSHMEM_TRANSPORT_CAP_GPU_ATOMICS)) {
+                    if (state->transports[j]->type == NVSHMEM_TRANSPORT_LIB_CODE_IBGDA ||
+                        state->transports[j]->type == NVSHMEM_TRANSPORT_LIB_CODE_GPUNETIO) {
+                        enforce_cst = true;
+                    }
+                    peer_connectivity = std::min(peer_connectivity, (int)NVSHMEMI_JOB_GPU_PROXY);
+                    /* Note, these are not mapped atomics. They would be atomics issued from the GPU
+                     * over a remote transport (e.g. IBGDA). */
+                    if (state->transports[j]->cap[i] & NVSHMEM_TRANSPORT_CAP_GPU_ATOMICS) {
+                        gpu_remote_atomics = true;
+                    }
+                }
+#endif
+                else {
+                    peer_connectivity = std::min(peer_connectivity, (int)NVSHMEMI_JOB_GPU_PROXY);
+                    enforce_cst = (state->transports[j]->host_ops.enforce_cst_at_target != nullptr);
+                }
+            }
+        }
+
+        if ((peer_connectivity == NVSHMEMI_JOB_GPU_PROXY) && (enforce_cst)) {
+            peer_connectivity = NVSHMEMI_JOB_GPU_PROXY_CST;
+        }
+
+        // for the job, pick the weakest connecitivity to any remote PEs
+        nvshmemi_job_connectivity = std::max(nvshmemi_job_connectivity, peer_connectivity);
+        INFO(NVSHMEM_INIT, "[%d] job_connectivity: %d", state->mype, nvshmemi_job_connectivity);
+    }
+
+    /* This case allows us to differentiate between cases where we only support LDST
+     * and cases where we have LDST + atomics over a remote transport elsewhere in the code.
+     * This catches cases where the remote transport either does, or does not have a proxy.
+     */
+    gpu_remote_atomics =
+        nvshmemi_proxy_level(state) == NVSHMEMI_PROXY_FULL ? true : gpu_remote_atomics;
+    if (nvshmemi_job_connectivity == NVSHMEMI_JOB_GPU_LDST && gpu_remote_atomics) {
+        nvshmemi_job_connectivity = NVSHMEMI_JOB_GPU_LDST_REMOTE_ATOMICS;
+    }
+
+    // agree on maximumg distance for job_connectivity among all PEs
+    job_connectivity_all = (int *)malloc(sizeof(int) * state->npes);
+    NVSHMEMI_NULL_ERROR_JMP(job_connectivity_all, status, NVSHMEMX_ERROR_OUT_OF_MEMORY, out,
+                            "memory allocation for job_connectivity_all failed \n");
+
+    status = nvshmemi_boot_handle.allgather((void *)&nvshmemi_job_connectivity,
+                                            (void *)job_connectivity_all, sizeof(int),
+                                            &nvshmemi_boot_handle);
+    if (status != 0) {
+        free(job_connectivity_all);
+        NVSHMEMI_ERROR_PRINT("allgather of job_connectivity failed \n");
+        status = NVSHMEMX_ERROR_INTERNAL;
+        goto out;
+    }
+
+    for (int i = 0; i < state->npes; i++) {
+        nvshmemi_job_connectivity = std::max(nvshmemi_job_connectivity, job_connectivity_all[i]);
+    }
+    free(job_connectivity_all);
+    nvshmemi_device_state.job_connectivity = nvshmemi_job_connectivity;
+
+#ifdef NVSHMEM_BUILD_P2P_ONLY
+    if (nvshmemi_job_connectivity > NVSHMEMI_JOB_GPU_LDST_ATOMICS) {
+        NVSHMEMI_ERROR_PRINT(
+            "NVSHMEM was built with NVSHMEM_BUILD_P2P_ONLY=ON but the job "
+            "requires a remote transport or lacks native P2P GPU atomics. "
+            "Rebuild without NVSHMEM_BUILD_P2P_ONLY, or run on a P2P topology "
+            "with native GPU atomics support (e.g., NVLink).\n");
+        status = NVSHMEMX_ERROR_NOT_SUPPORTED;
+        goto out;
+    }
+#endif
+
+    // check if all proxy ops are ordered
+    for (int i = 0; i < state->num_initialized_transports; i++) {
+        if (state->transports[i] && (state->transports[i]->host_ops.fence != NULL))
+            proxy_ops_are_ordered = false;
+    }
+    nvshmemi_device_state.proxy_ops_are_ordered = proxy_ops_are_ordered;
+
+out:
+    return status;
+}
+
+int nvshmemi_init_device_state(nvshmemi_state_t *state) {
+    int status = HGGC_SUCCESS;
+    int warp_size = 0;
+    int hggc_dev_cap_major = 0;
+    int hggc_dev_cap_minor = 0;
+    unsigned long long *test_wait_any_start_idx_ptr = NULL;
+
+    HGGC_RUNTIME_CHECK_GOTO(
+        hggcDeviceGetAttribute(&warp_size, hggcDevAttrWarpSize, state->device_id), status, out);
+    if (NVSHMEMI_WARP_SIZE != warp_size) {
+        status = NVSHMEMX_ERROR_INTERNAL;
+        NVSHMEMI_NZ_ERROR_JMP(status, NVSHMEMX_ERROR_INTERNAL, out,
+                              "device warp size (%d) does not match assumed warp size (%d)\n",
+                              warp_size, NVSHMEMI_WARP_SIZE);
+    }
+
+    HGGC_RUNTIME_CHECK_GOTO(hggcMalloc(&heap_base_array_dptr, (state->npes) * sizeof(void *)),
+                            status, out);
+    HGGC_RUNTIME_CHECK_GOTO(
+        hggcMalloc(&heap_base_actual_array_dptr, (state->npes) * sizeof(void *)), status, out);
+
+#if defined(CFT_HANDLES_ENABLED)
+    /* maintain 8 bytes per PE for unicast LE id <valid-4bytes|leId-4bytes> */
+    HGGC_RUNTIME_CHECK_GOTO(
+        hggcMalloc(&unicast_le_ids_dptr, (state->npes) * sizeof(uint64_t)), status, out);
+#endif
+
+    status = set_job_connectivity(state);
+    NVSHMEMI_NZ_ERROR_JMP(status, NVSHMEMX_ERROR_INTERNAL, out, "set_job_connectivity failed \n");
+
+    HGGC_RUNTIME_CHECK_GOTO(
+        hggcMemcpyAsync(heap_base_array_dptr, (const void *)state->heap_obj->get_local_pe_base(),
+                        sizeof(void *) * state->npes, hggcMemcpyHostToDevice, state->my_stream),
+        status, out);
+    HGGC_RUNTIME_CHECK_GOTO(
+        hggcMemcpyAsync(heap_base_actual_array_dptr,
+                        (const void *)state->heap_obj->get_remote_pe_base(),
+                        sizeof(void *) * state->npes, hggcMemcpyHostToDevice, state->my_stream),
+        status, out);
+
+#if defined(CFT_HANDLES_ENABLED)
+    if (state->heap_obj->get_unicast_le_ids()) {
+        HGGC_RUNTIME_CHECK_GOTO(
+        hggcMemcpyAsync(unicast_le_ids_dptr,
+                        (const void *)state->heap_obj->get_unicast_le_ids(),
+                        sizeof(uint64_t) * state->npes, hggcMemcpyHostToDevice, state->my_stream),
+        status, out);
+    } else {
+        // if LE is not enabled, set all LE ids to 0 to indicate invalid LE ids
+        HGGC_RUNTIME_CHECK_GOTO(
+            hggcMemsetAsync(unicast_le_ids_dptr, 0, sizeof(uint64_t) * state->npes, state->my_stream),
+            status, out);
+    }
+
+#endif
+
+    HGGC_RUNTIME_CHECK_GOTO(hggcStreamSynchronize(state->my_stream), status, out);
+
+    nvshmemi_device_state.proxy = nvshmemi_proxy_level(state);
+
+    if (nvshmemi_options.ASSERT_ATOMICS_SYNC)
+        nvshmemi_device_state.atomics_sync = 1;
+    else
+        nvshmemi_device_state.atomics_sync = 0;
+
+    nvshmemi_device_state.atomics_le_min_size = state->atomic_host_endian_min_size;
+
+    for (int i = 0; i < state->npes; i++) {
+        int t_idx = state->selected_transport_for_amo[i];
+        if (t_idx < 0) {
+            continue;
+        }
+        if (state->transports[t_idx]->atomics_complete_on_quiet) {
+            nvshmemi_device_state.atomics_complete_on_quiet = true;
+            break;
+        }
+    }
+
+    nvshmemi_device_state.peer_heap_base_p2p = (void **)heap_base_array_dptr;
+
+    INFO(NVSHMEM_INIT,
+         "[%d] status %d hggcErrorInvalidValue %d hggcErrorInvalidSymbol %d "
+         "hggcErrorInvalidMemcpyDirection %d hggcErrorNoKernelImageForDevice %d",
+         state->mype, status, hggcErrorInvalidValue, hggcErrorInvalidSymbol,
+         hggcErrorInvalidMemcpyDirection, hggcErrorNoKernelImageForDevice);
+
+    nvshmemi_device_state.peer_heap_base_remote = (void **)heap_base_actual_array_dptr;
+    nvshmemi_device_state.heap_base = state->heap_obj->get_base();
+    nvshmemi_device_state.heap_size = state->heap_obj->get_size();
+    nvshmemi_device_state.mype = state->mype;
+    nvshmemi_device_state.npes = state->npes;
+    nvshmemi_device_state.node_mype = state->mype_node;
+    nvshmemi_device_state.node_npes = state->npes_node;
+
+    nvshmemi_device_state.barrier_dissem_use_inc = nvshmemi_options.BARRIER_DISSEM_USE_INC;
+
+#if defined(CFT_HANDLES_ENABLED)
+    nvshmemi_device_state.unicast_le_ids_ = (void*)unicast_le_ids_dptr;
+#endif
+
+    HGGC_RUNTIME_CHECK_GOTO(hggcStreamSynchronize(state->my_stream), status, out);
+
+    HGGC_RUNTIME_CHECK(
+        hggcMalloc((void **)&test_wait_any_start_idx_ptr, sizeof(unsigned long long)));
+    HGGC_RUNTIME_CHECK(
+        hggcMemset((void *)test_wait_any_start_idx_ptr, 0, sizeof(unsigned long long)));
+
+    nvshmemi_device_state.test_wait_any_start_idx_ptr = test_wait_any_start_idx_ptr;
+
+    /* TMA policy */
+    nvshmemi_device_state.tma_policy = NVSHMEMX_TMA_DISABLE;
+    if (nvshmemi_options.TMA_POLICY_provided) {
+        if (strcasecmp(nvshmemi_options.TMA_POLICY, "ENABLE") == 0) {
+            nvshmemi_device_state.tma_policy = NVSHMEMX_TMA_ENABLE;
+        } else if (strcasecmp(nvshmemi_options.TMA_POLICY, "FORCE") == 0) {
+            nvshmemi_device_state.tma_policy = NVSHMEMX_TMA_FORCE;
+        } else if (strcasecmp(nvshmemi_options.TMA_POLICY, "DISABLE") == 0) {
+            nvshmemi_device_state.tma_policy = NVSHMEMX_TMA_DISABLE;
+        } else {
+            NVSHMEMI_ERROR_PRINT("Invalid NVSHMEM_TMA_POLICY value: %s. Using DISABLE.\n",
+                                 nvshmemi_options.TMA_POLICY);
+        }
+    }
+
+    // If CFT handles are enabled, we need to use TMA
+#if defined(CFT_HANDLES_ENABLED)
+    if ((nvshmemi_options.ENABLE_LOGICAL_ENDPOINT) &&
+        (nvshmemi_device_state.tma_policy == NVSHMEMX_TMA_DISABLE)) {
+        NVSHMEMI_ERROR_PRINT("Logical endpoint support needs TMA, "
+                             "Please enable TMA by setting NVSHMEM_TMA_POLICY=ENABLE\n");
+        status = NVSHMEMX_ERROR_NOT_SUPPORTED;
+        goto out;
+    }
+#endif
+
+    if (nvshmemi_device_state.tma_policy != NVSHMEMX_TMA_DISABLE) {
+        HGGC_RUNTIME_CHECK_GOTO(hggcDeviceGetAttribute(&hggc_dev_cap_major,
+                                                       hggcDevAttrComputeCapabilityMajor,
+                                                       state->device_id),
+                                status, out);
+        HGGC_RUNTIME_CHECK_GOTO(hggcDeviceGetAttribute(&hggc_dev_cap_minor,
+                                                       hggcDevAttrComputeCapabilityMinor,
+                                                       state->device_id),
+                                status, out);
+
+        if (hggc_dev_cap_major < 9) {
+            if (nvshmemi_device_state.tma_policy == NVSHMEMX_TMA_FORCE) {
+                NVSHMEMI_ERROR_PRINT(
+                    "NVSHMEM_TMA_POLICY=FORCE requires sm_90 or newer. Device %d is sm_%d%d.\n",
+                    state->device_id, hggc_dev_cap_major, hggc_dev_cap_minor);
+                status = NVSHMEMX_ERROR_NOT_SUPPORTED;
+                goto out;
+            }
+
+            WARN("NVSHMEM_TMA_POLICY=%s requires sm_90 or newer. Device %d is sm_%d%d; "
+                 "disabling TMA.\n",
+                 nvshmemi_options.TMA_POLICY, state->device_id, hggc_dev_cap_major,
+                 hggc_dev_cap_minor);
+            nvshmemi_device_state.tma_policy = NVSHMEMX_TMA_DISABLE;
+        }
+    }
+
+    INFO(NVSHMEM_INIT, "NVSHMEM TMA policy = %d", nvshmemi_device_state.tma_policy);
+
+    /* Allocate the per-CTA smem base table and the shared smem size scalar for TMA. */
+    if (nvshmemi_device_state.tma_policy != NVSHMEMX_TMA_DISABLE) {
+        uintptr_t *tma_smem_bases_dptr = NULL;
+        size_t *tma_smem_size_dptr = NULL;
+        size_t tma_bases_alloc_size = NVSHMEMI_TMA_MAX_BLOCKS * sizeof(uintptr_t);
+        HGGC_RUNTIME_CHECK_GOTO(hggcMalloc((void **)&tma_smem_bases_dptr, tma_bases_alloc_size),
+                                status, out);
+        nvshmemi_device_state.tma_smem_bases = tma_smem_bases_dptr;
+        HGGC_RUNTIME_CHECK_GOTO(hggcMemset(tma_smem_bases_dptr, 0, tma_bases_alloc_size), status,
+                                out);
+        HGGC_RUNTIME_CHECK_GOTO(hggcMalloc((void **)&tma_smem_size_dptr, sizeof(size_t)),
+                                status, out);
+        nvshmemi_device_state.tma_smem_size = tma_smem_size_dptr;
+        HGGC_RUNTIME_CHECK_GOTO(hggcMemset(tma_smem_size_dptr, 0, sizeof(size_t)), status,
+                                out);
+        nvshmemi_device_state.tma_smem_bases_len = NVSHMEMI_TMA_MAX_BLOCKS;
+    }
+
+    nvshmemi_update_device_state();
+
+out:
+    if (status) {
+        if (heap_base_array_dptr) HGGC_RUNTIME_CHECK(hggcFree(heap_base_array_dptr));
+        if (heap_base_actual_array_dptr) HGGC_RUNTIME_CHECK(hggcFree(heap_base_actual_array_dptr));
+        if (test_wait_any_start_idx_ptr) HGGC_RUNTIME_CHECK(hggcFree(test_wait_any_start_idx_ptr));
+#if defined(CFT_HANDLES_ENABLED)
+        if (unicast_le_ids_dptr) HGGC_RUNTIME_CHECK(hggcFree(unicast_le_ids_dptr));
+#endif
+        if (nvshmemi_device_state.tma_smem_bases)
+            HGGC_RUNTIME_CHECK(hggcFree(nvshmemi_device_state.tma_smem_bases));
+        if (nvshmemi_device_state.tma_smem_size)
+            HGGC_RUNTIME_CHECK(hggcFree(nvshmemi_device_state.tma_smem_size));
+    }
+    return status;
+}
+
+static int nvshmemi_hgobject_init_common(HGdeviceptr lib_dptr, size_t lib_size,
+                                         HGdeviceptr abi_dptr, size_t abi_size,
+                                         HGdeviceptr state_dptr, size_t state_size,
+                                         HGdeviceptr transport_dptr, size_t transport_size) {
+    int status = 0;
+
+    nvshmemi_version_t module_nvshmem_version;
+    unsigned int module_layout_abi_version;
+    if (!nvshmemi_device_state.nvshmemi_is_nvshmem_initialized) {
+        NVSHMEMI_ERROR_PRINT(
+            "NVSHMEM is not initialized. Unable to initialize cumodule. Please call some variant "
+            "of nvshmem_init() before calling this function.\n");
+        return NVSHMEMX_ERROR_INVALID_VALUE;
+    }
+
+    if (lib_size != sizeof(module_nvshmem_version) ||
+        abi_size != sizeof(module_layout_abi_version) ||
+        state_size != sizeof(nvshmemi_device_host_state_t)) {
+        NVSHMEMI_ERROR_PRINT(
+            "Incompatible device module layout: version symbol %zu (expected %zu), ABI symbol "
+            "%zu (expected %zu), common state %zu (expected %zu). Rebuild the module with this "
+            "sailSHMEM version.\n",
+            lib_size, sizeof(module_nvshmem_version), abi_size,
+            sizeof(module_layout_abi_version), state_size, sizeof(nvshmemi_device_host_state_t));
+        return NVSHMEMX_ERROR_NOT_SUPPORTED;
+    }
+
+#ifdef NVSHMEM_IBGDA_SUPPORT
+    if (nvshmem_selected_device_transport == NVSHMEMI_DEVICE_TRANSPORT_TYPE_IBGDA &&
+        transport_dptr != 0 && transport_size != sizeof(nvshmemi_ibgda_device_state_t)) {
+        NVSHMEMI_ERROR_PRINT(
+            "Incompatible IBGDA device module state size %zu (expected %zu). Rebuild the module "
+            "with this sailSHMEM version.\n",
+            transport_size, sizeof(nvshmemi_ibgda_device_state_t));
+        return NVSHMEMX_ERROR_NOT_SUPPORTED;
+    }
+#endif
+#ifdef NVSHMEM_GPUNETIO_SUPPORT
+    if (nvshmem_selected_device_transport == NVSHMEMI_DEVICE_TRANSPORT_TYPE_GPUNETIO_GDAKI &&
+        transport_dptr != 0 && transport_size != sizeof(nvshmemi_gpunetio_device_state_t)) {
+        NVSHMEMI_ERROR_PRINT(
+            "Incompatible GPUNetIO device module state size %zu (expected %zu). Rebuild the "
+            "module with this sailSHMEM version.\n",
+            transport_size, sizeof(nvshmemi_gpunetio_device_state_t));
+        return NVSHMEMX_ERROR_NOT_SUPPORTED;
+    }
+#endif
+
+    HGGC_RUNTIME_CHECK(hggcMemcpy((void *)&module_layout_abi_version, (const void *)abi_dptr,
+                                  sizeof(module_layout_abi_version), hggcMemcpyDeviceToHost));
+    if (module_layout_abi_version != NVSHMEMI_DEVICE_LAYOUT_ABI_VERSION) {
+        NVSHMEMI_ERROR_PRINT(
+            "Incompatible device module ABI version %u (expected %u). Rebuild the module with "
+            "this sailSHMEM version.\n",
+            module_layout_abi_version, NVSHMEMI_DEVICE_LAYOUT_ABI_VERSION);
+        return NVSHMEMX_ERROR_NOT_SUPPORTED;
+    }
+
+    HGGC_RUNTIME_CHECK(hggcMemcpy((void *)&module_nvshmem_version, (const void *)lib_dptr,
+                                  sizeof(module_nvshmem_version), hggcMemcpyDeviceToHost));
+
+    if (nvshmemi_is_version_compatible(nvshmemi_host_lib_version, module_nvshmem_version) != 0) {
+        printf(
+            "NVSHMEM version in HGmodule or HGlibrary (%d.%d.%d) does not match with NVSHMEM host "
+            "library version (%d.%d.%d)\n",
+            module_nvshmem_version.major, module_nvshmem_version.minor,
+            module_nvshmem_version.patch, nvshmemi_host_lib_version.major,
+            nvshmemi_host_lib_version.minor, nvshmemi_host_lib_version.patch);
+        return NVSHMEMX_ERROR_INTERNAL;
+    }
+
+    status = register_state_ptr((void *)state_dptr, state_size, (void *)transport_dptr);
+    NVSHMEMI_NE_ERROR_JMP(status, NVSHMEMX_SUCCESS, NVSHMEMX_ERROR_INTERNAL, out,
+                          "Unable to register module/library state pointer. failed\n");
+
+    status = nvshmemi_update_device_state();
+    NVSHMEMI_NE_ERROR_JMP(status, NVSHMEMX_SUCCESS, NVSHMEMX_ERROR_INTERNAL, out,
+                          "Unable to update module/library state pointer. failed\n");
+
+    status = hggcDeviceSynchronize();
+    NVSHMEMI_NE_ERROR_JMP(status, HGGC_SUCCESS, NVSHMEMX_ERROR_INTERNAL, out,
+                          "hggcMemcpyFromSymbol failed\n");
+out:
+    return status;
+}
+
+int nvshmemx_hglibrary_init(HGlibrary library) {
+    int status = 0;
+    HGdeviceptr lib_dptr, abi_dptr, state_dptr, __attribute__((unused)) transport_dptr = 0;
+    size_t lib_size, abi_size, state_size, __attribute__((unused)) transport_size = 0;
+
+    HGCHECKGOTO(nvshmemi_hggc_syms,
+                hgLibraryGetGlobal(&lib_dptr, &lib_size, library, "nvshmemi_device_lib_version_d"),
+                status, out);
+    HGCHECKGOTO(nvshmemi_hggc_syms,
+                hgLibraryGetGlobal(&abi_dptr, &abi_size, library,
+                                   "nvshmemi_device_layout_abi_version_d"),
+                status, out);
+
+    HGCHECKGOTO(nvshmemi_hggc_syms,
+                hgLibraryGetGlobal(&state_dptr, &state_size, library, "nvshmemi_device_state_d"),
+                status, out);
+
+#if defined(NVSHMEM_IBGDA_SUPPORT) || defined(NVSHMEM_GPUNETIO_SUPPORT)
+    transport_dptr =
+        get_transport_device_global(HGPFN(nvshmemi_hggc_syms, hgLibraryGetGlobal), library,
+                                    &transport_size);
+#endif
+
+    status = nvshmemi_hgobject_init_common(lib_dptr, lib_size, abi_dptr, abi_size, state_dptr,
+                                           state_size, transport_dptr, transport_size);
+    NVSHMEMI_NE_ERROR_JMP(status, NVSHMEMX_SUCCESS, NVSHMEMX_ERROR_INTERNAL, out,
+                          "Unable to initialize device state internal structures\n");
+out:
+    return status;
+}
+
+int nvshmemx_hgmodule_init(HGmodule module) {
+    int status = 0;
+    HGdeviceptr lib_dptr, abi_dptr, state_dptr, __attribute__((unused)) transport_dptr = 0;
+    size_t lib_size, abi_size, state_size, __attribute__((unused)) transport_size = 0;
+
+    HGCHECKGOTO(nvshmemi_hggc_syms,
+                hgModuleGetGlobal(&lib_dptr, &lib_size, module, "nvshmemi_device_lib_version_d"),
+                status, out);
+    HGCHECKGOTO(nvshmemi_hggc_syms,
+                hgModuleGetGlobal(&abi_dptr, &abi_size, module,
+                                  "nvshmemi_device_layout_abi_version_d"),
+                status, out);
+    HGCHECKGOTO(nvshmemi_hggc_syms,
+                hgModuleGetGlobal(&state_dptr, &state_size, module, "nvshmemi_device_state_d"),
+                status, out);
+
+#if defined(NVSHMEM_IBGDA_SUPPORT) || defined(NVSHMEM_GPUNETIO_SUPPORT)
+    transport_dptr =
+        get_transport_device_global(HGPFN(nvshmemi_hggc_syms, hgModuleGetGlobal), module,
+                                    &transport_size);
+#endif
+
+    status = nvshmemi_hgobject_init_common(lib_dptr, lib_size, abi_dptr, abi_size, state_dptr,
+                                           state_size, transport_dptr, transport_size);
+    NVSHMEMI_NE_ERROR_JMP(status, NVSHMEMX_SUCCESS, NVSHMEMX_ERROR_INTERNAL, out,
+                          "Unable to initialize device state internal structures\n");
+out:
+    return status;
+}
+
+int nvshmemx_hgmodule_finalize(HGmodule module) {
+    int status = 0;
+    HGdeviceptr dptr, transport_dptr = 0;
+    size_t size;
+
+    HGCHECKGOTO(nvshmemi_hggc_syms,
+                hgModuleGetGlobal(&dptr, &size, module, "nvshmemi_device_state_d"), status, out);
+
+#if defined(NVSHMEM_IBGDA_SUPPORT) || defined(NVSHMEM_GPUNETIO_SUPPORT)
+    transport_dptr =
+        get_transport_device_global(HGPFN(nvshmemi_hggc_syms, hgModuleGetGlobal), module);
+#endif
+
+    status = unregister_state_ptr((void *)dptr, (void *)transport_dptr);
+    NVSHMEMI_NE_ERROR_JMP(status, NVSHMEMX_SUCCESS, NVSHMEMX_ERROR_INTERNAL, out,
+                          "Unable to unregister hgmodule/hglibrary state pointer. failed\n");
+
+out:
+    return status;
+}
+
+int nvshmemx_hglibrary_finalize(HGlibrary library) {
+    int status = 0;
+    HGdeviceptr dptr, transport_dptr = 0;
+    size_t size;
+
+    HGCHECKGOTO(nvshmemi_hggc_syms,
+                hgLibraryGetGlobal(&dptr, &size, library, "nvshmemi_device_state_d"), status, out);
+
+#if defined(NVSHMEM_IBGDA_SUPPORT) || defined(NVSHMEM_GPUNETIO_SUPPORT)
+    transport_dptr =
+        get_transport_device_global(HGPFN(nvshmemi_hggc_syms, hgLibraryGetGlobal), library);
+#endif
+
+    status = unregister_state_ptr((void *)dptr, (void *)transport_dptr);
+    NVSHMEMI_NE_ERROR_JMP(status, NVSHMEMX_SUCCESS, NVSHMEMX_ERROR_INTERNAL, out,
+                          "Unable to unregister hgmodule/hglibrary state pointer. failed\n");
+out:
+    return status;
+}
+
+int nvshmemx_qp_create(int num_qps, nvshmemx_qp_handle_t **out_qp_array) {
+    int status = 0;
+    nvshmemx_qp_handle_t *out_qp_array_local = NULL;
+    nvshmem_transport_inline_lib_code_type_t transport_type = NVSHMEM_TRANSPORT_LIB_CODE_NONE;
+
+#if defined(NVSHMEM_IBGDA_SUPPORT) || defined(NVSHMEM_GPUNETIO_SUPPORT)
+    nvshmemi_device_host_state_t *device_state;
+    nvshmemi_get_device_state((void **)&device_state);
+
+    if (device_state->selected_device_transport == NVSHMEMI_DEVICE_TRANSPORT_TYPE_IBGDA) {
+        transport_type = NVSHMEM_TRANSPORT_LIB_CODE_IBGDA;
+    } else if (device_state->selected_device_transport ==
+               NVSHMEMI_DEVICE_TRANSPORT_TYPE_GPUNETIO_GDAKI) {
+        transport_type = NVSHMEM_TRANSPORT_LIB_CODE_GPUNETIO;
+    }
+#endif
+
+    *out_qp_array = (nvshmemx_qp_handle_t *)calloc(num_qps, sizeof(nvshmemx_qp_handle_t));
+    NVSHMEMI_NULL_ERROR_JMP(*out_qp_array, status, NVSHMEMX_ERROR_OUT_OF_MEMORY, out,
+                            "Unable to create qps. failed\n");
+    out_qp_array_local = *out_qp_array;
+    for (int j = 0; j < num_qps; j++) {
+        out_qp_array_local[j] = NVSHMEMX_QP_DEFAULT;
+    }
+
+    /* completely flush all I/O before modifying qpair states */
+    nvshmemi_barrier_all();
+    nvshmemx_quiet_on_stream(
+        nvshmemi_state->my_stream); /* wait for signal ops from barrier to complete */
+    status = hggcDeviceSynchronize();
+    NVSHMEMI_NE_ERROR_JMP(status, HGGC_SUCCESS, NVSHMEMX_ERROR_INTERNAL, out,
+                          "hggcDeviceSynchronize failed\n");
+
+    for (int i = 0; i < nvshmemi_state->num_initialized_transports; i++) {
+        nvshmem_transport_t transport = (nvshmem_transport_t)nvshmemi_state->transports[i];
+        if (transport->type != transport_type) {
+            continue;
+        }
+        if (transport->host_ops.connect_endpoints) {
+            status =
+                transport->host_ops.connect_endpoints(transport, 0, 0, out_qp_array_local, num_qps);
+            NVSHMEMI_NE_ERROR_JMP(status, NVSHMEMX_SUCCESS, NVSHMEMX_ERROR_INTERNAL, out,
+                                  "Unable to create qps. failed\n");
+            break;
+        }
+    }
+
+    if (out_qp_array_local[0] == NVSHMEMX_QP_DEFAULT) {
+        WARN("remote transport does not support multiple qps. Using default qp.\n");
+    }
+
+    nvshmemi_update_device_state();
+    status = nvshmemi_boot_handle.barrier(&nvshmemi_boot_handle);
+    NVSHMEMI_NZ_ERROR_JMP(status, NVSHMEMX_ERROR_INTERNAL, out, "barrier failed \n");
+out:
+    return status;
+}

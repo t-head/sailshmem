@@ -1,0 +1,40 @@
+/*
+ * Copyright (c) 2017-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+ * SPDX-FileCopyrightText: Modifications Copyright (c) 2026 T-Head (Shanghai) Semiconductor Co., Ltd. All rights reserved.
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+#include "alltoall.h"
+#include <hggc_runtime.h>                    // for hggcStreamSynchronize
+#include <stddef.h>                          // for size_t, ptrdiff_t
+#include <stdint.h>                          // for int16_t, int32_t, int64_t
+#include "device_host/nvshmem_common.cuh"    // for NVSHMEMI_REPT_FOR_STAN...
+#include "device_host/nvshmem_types.h"       // for nvshmem_team_t
+#include "host/nvshmem_coll_api.h"           // for nvshmem_alltoallmem
+#include "internal/host/nvshmem_internal.h"  // for nvshmemi_state, nvshme...
+#include "internal/host/nvshmemi_types.h"    // for nvshmemi_state
+#include "internal/host/nvshmem_hgtx.hpp"    // for hgtx_cond_range, HGTX_...
+#include "internal/host/util.h"              // for HGGC_RUNTIME_CHECK
+
+#define DEFN_NVSHMEM_TYPENAME_ALLTOALL(TYPENAME, TYPE)                                            \
+    int nvshmem_##TYPENAME##_alltoall(nvshmem_team_t team, TYPE *dest, const TYPE *source,        \
+                                      size_t nelems) {                                            \
+        HGTX_FUNC_RANGE_IN_GROUP(COLL);                                                           \
+        NVSHMEMI_CHECK_INIT_STATUS();                                                             \
+        NVSHMEM_API_NOT_SUPPORTED_WITH_LIMITED_MPG_RUNS();                                        \
+        nvshmemi_alltoall_on_stream<TYPE>(team, dest, source, nelems, nvshmemi_state->my_stream); \
+        HGGC_RUNTIME_CHECK(hggcStreamSynchronize(nvshmemi_state->my_stream));                     \
+        return 0;                                                                                 \
+    }
+NVSHMEMI_REPT_FOR_STANDARD_RMA_TYPES(DEFN_NVSHMEM_TYPENAME_ALLTOALL)
+#undef DEFN_NVSHMEM_TYPENAME_ALLTOALL
+
+int nvshmem_alltoallmem(nvshmem_team_t team, void *dest, const void *source, size_t nelems) {
+    HGTX_FUNC_RANGE_IN_GROUP(COLL);
+    NVSHMEMI_CHECK_INIT_STATUS();
+    NVSHMEM_API_NOT_SUPPORTED_WITH_LIMITED_MPG_RUNS();
+    nvshmemi_alltoall_on_stream<char>(team, (char *)dest, (const char *)source, nelems,
+                                      nvshmemi_state->my_stream);
+    HGGC_RUNTIME_CHECK(hggcStreamSynchronize(nvshmemi_state->my_stream));
+    return 0;
+}

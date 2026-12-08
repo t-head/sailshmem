@@ -1,0 +1,17 @@
+/device/pt-to-pt/shmem_atomic_bw
+/device/pt-to-pt/shmem_atomic_latency
+/device/pt-to-pt/shmem_atomic_ping_pong_latency
+/device/pt-to-pt/shmem_g_bw
+/device/pt-to-pt/shmem_g_latency
+/device/pt-to-pt/shmem_get_bw
+/device/pt-to-pt/shmem_get_latency
+/device/pt-to-pt/shmem_p_bw
+/device/pt-to-pt/shmem_p_latency
+/device/pt-to-pt/shmem_p_ping_pong_latency
+/device/pt-to-pt/shmem_put_atomic_ping_pong_latency
+/device/pt-to-pt/shmem_put_bw
+/device/pt-to-pt/shmem_put_latency
+/device/pt-to-pt/shmem_put_ping_pong_latency
+/device/pt-to-pt/shmem_put_signal_ping_pong_latency
+/device/pt-to-pt/shmem_signal_ping_pong_latency
+/device/pt-to-pt/shmem_st_bw

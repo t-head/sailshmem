@@ -1,0 +1,21 @@
+set(IBRC_SOURCES ibrc.cpp ibrc_mlx5.cpp ibrc_eic.cpp ibrc_troce.cpp)
+nvshmem_add_transport(nvshmem_transport_ibrc "${IBRC_SOURCES}" ON ON ON OFF)
+
+if(NVSHMEM_USE_MLX5DV)
+  include(CheckCXXSourceCompiles)
+  check_cxx_source_compiles(
+    "#include <infiniband/mlx5dv.h>
+     int main() {
+       struct mlx5dv_context ctx = {};
+       struct mlx5dv_qp_init_attr attr = {};
+       ctx.comp_mask = MLX5DV_CONTEXT_MASK_OOO_RECV_WRS;
+       attr.comp_mask = MLX5DV_QP_INIT_ATTR_MASK_QP_CREATE_FLAGS;
+       attr.create_flags = MLX5DV_QP_CREATE_OOO_DP |
+                           MLX5DV_QP_CREATE_DISABLE_SCATTER_TO_CQE;
+       return ctx.ooo_recv_wrs_caps.max_rc;
+     }"
+    HAVE_MLX5DV_OOO_DP)
+  if(HAVE_MLX5DV_OOO_DP)
+    target_compile_definitions(nvshmem_transport_ibrc PRIVATE HAVE_MLX5DV_OOO_DP=1)
+  endif()
+endif()
