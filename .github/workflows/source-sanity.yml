@@ -1,0 +1,174 @@
+# Copyright (c) 2026 T-Head (Shanghai) Semiconductor Co., Ltd. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+name: sailSHMEM source sanity
+
+on:
+  pull_request:
+    branches: [main, 'release/**']
+    types: [opened, synchronize, reopened, ready_for_review]
+  push:
+    branches: [main, ci/custom-hggcrt13-ubuntu24]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sailshmem-sanity-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  VALIDATION_IMAGE: download.t-head.cn/docker_release/ppu:sdk2.2.0-hggcrt3-ubuntu24.04-py312-20261005
+
+jobs:
+  prepare:
+    name: Validate source-derived cases
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: |
+          python3 -B -m unittest discover -s .github/xtest -v
+          python3 .github/xtest/run_cases.py m890p --validate-only
+          python3 .github/xtest/run_cases.py oam810e_eic --validate-only
+          python3 .github/xtest/run_cases.py m890p-2n --validate-only
+          python3 .github/xtest/run_cases.py oam810e_eic-2n --validate-only
+          python3 .github/xtest/run_cases.py m890p-ibrc-2n --validate-only
+          python3 .github/xtest/run_cases.py oam810e_eic-ibrc-2n --validate-only
+
+  review:
+    if: github.repository == 't-head/sailshmem' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    uses: t-head/.github/.github/workflows/human-review.yml@main
+    permissions:
+      contents: read
+      pull-requests: read
+
+  build:
+    needs: [prepare, review]
+    if: >-
+      !cancelled() && needs.prepare.result == 'success' && github.repository == 't-head/sailshmem' &&
+      (github.event_name != 'pull_request' || needs.review.result == 'success')
+    name: Build HGGCRT 13 / Ubuntu 24.04
+    runs-on: x86-ubuntu2404-8-32
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Compile and package the checked-out revision
+        id: compile
+        shell: bash
+        run: |
+          set -euo pipefail
+          out=$(mktemp -d "$RUNNER_TEMP/sailshmem.XXXXXX")
+          echo "out=$out" >> "$GITHUB_OUTPUT"
+          docker run --rm --pull=always --entrypoint bash \
+            --volume "$GITHUB_WORKSPACE:/checkout:ro" --volume "$out:/out" \
+            "$VALIDATION_IMAGE" /checkout/.github/ci/build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sailshmem-hggcrt13-ubuntu24.04
+          path: |
+            ${{ steps.compile.outputs.out }}/sanity.tar.gz
+            ${{ steps.compile.outputs.out }}/sanity.sha256
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+          retention-days: 7
+      - name: Remove build staging
+        if: always() && steps.compile.outputs.out != ''
+        env:
+          OUT: ${{ steps.compile.outputs.out }}
+        run: rm -rf -- "$OUT"
+
+  hardware:
+    name: ${{ matrix.nodes == 2 && format('Two-node {0} op smoke', matrix.transport) || 'Single-node sanity' }} (${{ matrix.platform }})
+    needs: build
+    # A skipped PR-only review is expected on push and manual runs.
+    if: ${{ !cancelled() && needs.build.result == 'success' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {platform: m890p, nodes: 1, cards: 8, selector: 'board-type=ZW-M890P,nic-type=cx8'}
+          - {platform: oam810e_eic, nodes: 1, cards: 2, selector: 'board-type=OAM-810E,nic-type=eic'}
+          - {platform: m890p-2n, transport: IBGDA, nodes: 2, cards: 8, selector: 'board-type=ZW-M890P,nic-type=cx8'}
+          - {platform: m890p-ibrc-2n, transport: IBRC, nodes: 2, cards: 8, selector: 'board-type=ZW-M890P,nic-type=cx8'}
+          - {platform: oam810e_eic-2n, transport: IBGDA, nodes: 2, cards: 2, selector: 'board-type=OAM-810E,nic-type=eic'}
+          - {platform: oam810e_eic-ibrc-2n, transport: IBRC, nodes: 2, cards: 2, selector: 'board-type=OAM-810E,nic-type=eic'}
+    runs-on: k8s-runner-group-cpu-thead
+    container:
+      image: ghcr.io/actions/actions-runner:latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: sailshmem-hggcrt13-ubuntu24.04
+          path: ci-build
+      - name: Create a fresh run-owned result directory
+        id: results
+        run: |
+          root='/wl_nas/devops/${{ github.run_id }}-${{ github.run_attempt }}'
+          mkdir -p "$root"
+          dir=$(mktemp -d "$root/sanity-${{ matrix.platform }}.XXXXXX")
+          echo "directory=$dir" >> "$GITHUB_OUTPUT"
+          echo "uid=$(id -u)" >> "$GITHUB_OUTPUT"
+          echo "gid=$(id -g)" >> "$GITHUB_OUTPUT"
+      - uses: t-head/ci-infra/cluster-run@main
+        with:
+          image: ${{ env.VALIDATION_IMAGE }}
+          namespace: ppu-sched
+          launch_mode: ${{ matrix.nodes == 2 && 'master' || 'each-node' }}
+          nnodes: ${{ matrix.nodes == 2 && 2 || 0 }}
+          rack_policy: ${{ matrix.nodes == 2 && startsWith(matrix.platform, 'm890p-') && 'same' || '' }}
+          nproc_per_node: ${{ matrix.cards }}
+          node_selector: ${{ matrix.selector }}
+          timeout_minutes: 150
+          cleanup_policy: always
+          container_options: |
+            privileged: true
+            host_network: true
+            dns_policy: ClusterFirstWithHostNet
+          host_volumes: /dev/infiniband:/dev/infiniband
+          setup_command: |
+            cd /workspace/source
+            source .github/ci/setup-worker.sh '${{ matrix.platform }}' '${{ github.sha }}'
+          command: |
+            set -e
+            cd /workspace/source
+            bash .github/ci/test.sh '${{ matrix.platform }}' '/mnt${{ steps.results.outputs.directory }}' \
+              '${{ steps.results.outputs.uid }}' '${{ steps.results.outputs.gid }}'
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.results.outcome == 'success'
+        with:
+          name: sailshmem-sanity-results-${{ matrix.platform }}
+          path: ${{ steps.results.outputs.directory }}/
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 14
+      - name: Remove run-owned results from NAS
+        if: always() && steps.results.outcome == 'success'
+        env:
+          RESULTS: ${{ steps.results.outputs.directory }}
+        run: rm -rf -- "$RESULTS"
+
+  gate:
+    name: sailSHMEM Tests Gate
+    if: always()
+    needs: [prepare, build, hardware]
+    runs-on: ubuntu-24.04
+    permissions: {}
+    steps:
+      - name: Require every build and hardware suite to pass
+        env:
+          PREPARE: ${{ needs.prepare.result }}
+          BUILD: ${{ needs.build.result }}
+          HARDWARE: ${{ needs.hardware.result }}
+        run: |
+          echo "prepare=$PREPARE build=$BUILD hardware=$HARDWARE"
+          test "$PREPARE:$BUILD:$HARDWARE" = success:success:success

@@ -1,0 +1,128 @@
+# Copyright (c) 2026 T-Head (Shanghai) Semiconductor Co., Ltd. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+name: Build native sailSHMEM packages
+
+on:
+  schedule:
+    - cron: '0 11 * * *' # Same daily slot as PCCL: 19:00 UTC+8.
+  push:
+    branches: [main, ci/custom-hggcrt13-ubuntu24]
+    paths:
+      - '.github/workflows/build-packages.yml'
+      - '.github/package/**'
+      - '.github/ci/ubuntu-deps.sh'
+      - 'build.sh'
+  workflow_dispatch:
+    inputs:
+      os:
+        description: Native target OS
+        type: choice
+        options: [all, ubuntu2004, ubuntu2204, ubuntu2404, alios7u2, alios8u2, afa3, afa4]
+        default: all
+      hggcrt:
+        description: HGGCRT version
+        type: choice
+        options: [all, '12', '13']
+        default: all
+  workflow_call:
+    inputs:
+      os:
+        type: string
+        default: all
+      hggcrt:
+        type: string
+        default: all
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sailshmem-packages-${{ github.ref }}-${{ inputs.os || 'all' }}-${{ inputs.hggcrt || 'all' }}
+  cancel-in-progress: true
+
+jobs:
+  prepare:
+    runs-on: ubuntu-24.04
+    outputs:
+      matrix: ${{ steps.select.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python3 -B -m unittest discover -s .github/package -v
+      - id: select
+        env:
+          OS_FILTER: ${{ inputs.os || 'all' }}
+          HGGCRT_FILTER: ${{ inputs.hggcrt || 'all' }}
+        run: |
+          matrix=$(python3 .github/package/matrix.py --os "$OS_FILTER" --hggcrt "$HGGCRT_FILTER")
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: prepare
+    if: github.repository == 't-head/sailshmem'
+    name: Package ${{ matrix.name }}
+    runs-on: x86-ubuntu2404-8-32
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix: ${{ fromJSON(needs.prepare.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Select registry authentication
+        id: registry
+        env:
+          AVAILABLE: ${{ secrets.RELEASE_USERNAME != '' && secrets.RELEASE_TOKEN != '' }}
+        run: echo "available=$AVAILABLE" >> "$GITHUB_OUTPUT"
+      - name: Log in to the base image registry
+        if: steps.registry.outputs.available == 'true'
+        uses: docker/login-action@v3
+        with:
+          registry: download.t-head.cn
+          username: ${{ secrets.RELEASE_USERNAME }}
+          password: ${{ secrets.RELEASE_TOKEN }}
+      - id: staging
+        run: echo "out=$(mktemp -d "$RUNNER_TEMP/native-package.XXXXXX")" >> "$GITHUB_OUTPUT"
+      - name: Build in the matching OS and verify the native archive
+        env:
+          TARGET_OS: ${{ matrix.os }}
+          IMAGE: ${{ matrix.image }}
+          SDK_NAME: ${{ matrix.sdk }}
+          SDK_SHA: ${{ matrix.sdk_sha256 }}
+          HPN_NAME: ${{ matrix.hpn }}
+          HPN_SHA: ${{ matrix.hpn_sha256 }}
+          PACKAGE_NAME: ${{ matrix.name }}
+          FOR_TEST_NAME: ${{ matrix.for_test }}
+          SOURCE_SHA: ${{ github.sha }}
+          PACKAGE_OUT: ${{ steps.staging.outputs.out }}
+        run: bash .github/package/build-container.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          path: |
+            ${{ steps.staging.outputs.out }}/${{ matrix.name }}.tar.gz
+            ${{ steps.staging.outputs.out }}/${{ matrix.name }}.tar.gz.sha256
+          if-no-files-found: error
+          retention-days: 14
+          overwrite: true
+          compression-level: 0
+      - name: Upload SDK-free for_test package
+        if: matrix.for_test != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.for_test }}
+          path: |
+            ${{ steps.staging.outputs.out }}/${{ matrix.for_test }}.tar.gz
+            ${{ steps.staging.outputs.out }}/${{ matrix.for_test }}.tar.gz.sha256
+          if-no-files-found: error
+          retention-days: 14
+          overwrite: true
+          compression-level: 0
+      - name: Clean this job's staging directory
+        if: always() && steps.staging.outputs.out != ''
+        env:
+          PACKAGE_OUT: ${{ steps.staging.outputs.out }}
+        run: rm -rf -- "$PACKAGE_OUT"
