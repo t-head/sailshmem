@@ -33,7 +33,7 @@ ExternalProject_Add(sailshmem_device_project
                                 -DKEEP=${KEEP}
                                 $ENV{CMAKE_CCACHE_FLAGS}
                     CMAKE_CACHE_ARGS ${my_cmake_cache_args}
-                                     -DCMAKE_HG_ARCHITECTURES:STRING=${PPU_ARCHS}
+                                     -DCMAKE_HG_ARCHITECTURES:STRING=${CMAKE_HG_ARCHITECTURES}
                     STEP_TARGETS build install
                     BUILD_ALWAYS TRUE
                     BUILD_BYPRODUCTS ${CMAKE_CURRENT_BINARY_DIR}/lib/libsailshmem_device.a
@@ -62,6 +62,16 @@ if(NVSHMEM_BUILD_BITCODE_LIBRARY)
     configure_file(include/non_abi/device/pt-to-pt/transfer_device.cuh.in llvm_lib/non_abi/device/pt-to-pt/transfer_device.cuh COPYONLY)
   endif()
 
+  set(BITCODE_LIB_ARCHS "")
+  foreach(ARCH IN LISTS CMAKE_HG_ARCHITECTURES)
+    if(ARCH MATCHES "^all")
+      list(APPEND BITCODE_LIB_ARCHS ${CMAKE_HG_KNOWN_ARCHITECTURES})
+    else()
+      list(APPEND BITCODE_LIB_ARCHS "${ARCH}")
+    endif()
+  endforeach()
+  list(REMOVE_DUPLICATES BITCODE_LIB_ARCHS)
+
   # Note - today we do optimization to avoid having a too large bitcode file. There are, as of clang 18, some existing
   # limitations around compiling device libraries which make optimizing this library fine. Once these issues are fixed
   # we will have to remove optimizations to enable more flexible builds.
@@ -85,7 +95,7 @@ if(NVSHMEM_BUILD_BITCODE_LIBRARY)
 
   # Build per-arch bitcode files and install each one.
   set(BITCODE_ARCH_BC_FILES "")
-  foreach(ARCH IN LISTS CMAKE_HG_ARCHITECTURES)
+  foreach(ARCH IN LISTS BITCODE_LIB_ARCHS)
     set(ARCH_BC_FILE ${CMAKE_CURRENT_BINARY_DIR}/lib/libsailshmem_device_${ARCH}.bc)
 
     if(_BITCODE_BUILD_TYPE_UPPER STREQUAL "DEBUG")
@@ -118,7 +128,7 @@ if(NVSHMEM_BUILD_BITCODE_LIBRARY)
   add_custom_target(libsailshmem_device_bitcode ALL DEPENDS ${BITCODE_ARCH_BC_FILES})
 
   # Install per-arch bitcode files.
-  foreach(ARCH IN LISTS CMAKE_HG_ARCHITECTURES)
+  foreach(ARCH IN LISTS BITCODE_LIB_ARCHS)
     install(
             FILES ${CMAKE_CURRENT_BINARY_DIR}/lib/libsailshmem_device_${ARCH}.bc
             DESTINATION lib/

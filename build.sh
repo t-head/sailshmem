@@ -10,7 +10,7 @@ parser.add_argument('--build_bc', default=False, action='store_true', help="buil
 parser.add_argument('--debug', default=False, action='store_true', help="build debug version, otherwise build release")
 parser.add_argument('--verbose', default=False, action='store_true', help="show more compile message")
 parser.add_argument('--use_simd', default=False, action='store_true', help="use simd to compile, default is simt")
-parser.add_argument('--ppu_archs', default='ppu_10;ppu_15', type=str, help="set ppu archs")
+parser.add_argument('--ppu_archs', default='', type=str, help="set ppu archs (semicolon- or comma-separated; empty defaults to all-ppu)")
 parser.add_argument('--timeout_polling', default=False, action='store_true', help="poll timeout, for debug hang, default is false.")
 parser.add_argument('--keep', default=False, action='store_true', help="compile with keep or not, default no keep")
 parser.add_argument('--gdrcopy', default=False, action='store_true', help="compile with gdrcopy")
@@ -114,10 +114,13 @@ if [ -n "$INSTALL_DIR" ]; then
     cmake_option="${cmake_option} -DCMAKE_INSTALL_PREFIX=${install_dir}"
 fi
 
+if [ -n "$PPU_ARCHS" ]; then
+    cmake_option="${cmake_option} -DCMAKE_HG_ARCHITECTURES=${PPU_ARCHS}"
+fi
+
 echo "CMAKE_OPTION: ${cmake_option}"
 
 # Build environment variables
-PPU_ARCHS=$PPU_ARCHS                                \
 NVSHMEM_CLANG_DIR=$PPU_SDK/bin                      \
 NVSHMEM_BUILD_BITCODE_LIBRARY=$BUILD_BC             \
 NVSHMEM_BUILD_PYTHON_LIB=$BUILD_PY                  \
@@ -138,7 +141,7 @@ NVSHMEM_DEBUG=$DEBUG                                \
 SAILSHMEM_CODE_COVERAGE=$CODE_COVERAGE              \
 GDRCOPY_HOME=$GDRCOPY_HOME                          \
 MPI_HOME=$MPI_HOME                                  \
-cmake -S . -B build/ ${cmake_option}                \
+cmake -S . -B build/ ${cmake_option}
 
 cd build
 make -j

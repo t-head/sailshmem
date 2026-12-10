@@ -188,7 +188,7 @@ set(CMAKE_HG_DEVICE_LINKER "${CMAKE_HG_TOOLKIT_ROOT}/bin/hglink")
 # --- List supported architectures ---
 if(NOT CMAKE_HG_KNOWN_ARCHITECTURES)
   execute_process(
-    COMMAND "${CMAKE_HG_COMPILER}" --list-gpu-arch
+    COMMAND "${CMAKE_HG_COMPILER}" --list-gpu-code
     OUTPUT_VARIABLE _hgcc_arch_output
     ERROR_QUIET
     OUTPUT_STRIP_TRAILING_WHITESPACE
@@ -197,7 +197,7 @@ if(NOT CMAKE_HG_KNOWN_ARCHITECTURES)
   if(_hgcc_arch_result EQUAL 0 AND _hgcc_arch_output)
     string(REPLACE "\n" ";" CMAKE_HG_KNOWN_ARCHITECTURES "${_hgcc_arch_output}")
   else()
-    set(CMAKE_HG_KNOWN_ARCHITECTURES "ppu_10;ppu_15;vm_10;vm_15")
+    set(CMAKE_HG_KNOWN_ARCHITECTURES "ppu_10;ppu_15")
   endif()
 endif()
 
