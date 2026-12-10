@@ -1,0 +1,4 @@
+self-hosted-runner:
+  labels:
+    - x86-ubuntu2404-8-32
+    - k8s-runner-group-cpu-thead

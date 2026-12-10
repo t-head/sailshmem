@@ -1,0 +1,186 @@
+# Copyright (c) 2026 T-Head (Shanghai) Semiconductor Co., Ltd. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+name: sailSHMEM dual-platform fulltest
+
+on:
+  schedule:
+    # 22:00 Asia/Shanghai, Monday through Friday.
+    - cron: '0 14 * * 1-5'
+  # Validate the current revision on the dedicated custom branch.
+  push:
+    branches: [ci/package-for-test]
+    paths:
+      - '.github/workflows/sailshmem-fulltest.yml'
+      - '.github/workflows/build-packages.yml'
+      - '.github/package/**'
+      - '.github/ci/**'
+      - '.github/xtest/**'
+  workflow_dispatch:
+    inputs:
+      platform:
+        description: Hardware platform
+        type: choice
+        options: [all, m890p, oam810e_eic]
+        default: all
+      nodes:
+        description: Node-count filter; all selects every one-node and two-node case
+        type: choice
+        options: [all, '1', '2']
+        default: all
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sailshmem-fulltest-${{ github.ref }}-${{ inputs.platform || 'all' }}-${{ inputs.nodes || 'all' }}
+  cancel-in-progress: false
+
+env:
+  VALIDATION_IMAGE: download.t-head.cn/docker_release/ppu:sdk2.2.0-hggcrt3-ubuntu24.04-py312-20261005
+  NAS_ROOT: /wl_nas/devops/${{ github.run_id }}-${{ github.run_attempt }}
+
+jobs:
+  prepare:
+    name: Validate and select fulltest cases
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      matrix: ${{ steps.select.outputs.matrix }}
+      case_count: ${{ steps.select.outputs.case_count }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - id: select
+        env:
+          PLATFORM: ${{ inputs.platform || 'all' }}
+          NODES: ${{ inputs.nodes || 'all' }}
+        run: |
+          python3 -B -m unittest discover -s .github/xtest -v
+          matrix=$(python3 .github/xtest/fulltest_matrix.py --platform "$PLATFORM" --nodes "$NODES")
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+          python3 - "$matrix" >> "$GITHUB_OUTPUT" <<'PY'
+          import json
+          import sys
+          selected = json.loads(sys.argv[1])['include']
+          print(f"case_count={sum(row['cases'] for row in selected)}")
+          for row in selected:
+              print(f"::notice::{row['profile']}: {row['cases']} cases, {row['cards']} cards per node", file=sys.stderr)
+          PY
+
+  build:
+    name: Build Ubuntu 24.04 / HGGCRT 13 for_test
+    needs: prepare
+    uses: ./.github/workflows/build-packages.yml
+    with:
+      os: ubuntu2404
+      hggcrt: '13'
+    secrets: inherit
+
+  hardware:
+    name: Fulltest (${{ matrix.profile }})
+    needs: [prepare, build]
+    if: ${{ !cancelled() && needs.build.result == 'success' }}
+    runs-on: k8s-runner-group-cpu-thead
+    container:
+      image: ghcr.io/actions/actions-runner:latest
+    timeout-minutes: 720
+    strategy:
+      fail-fast: false
+      max-parallel: 10
+      matrix: ${{ fromJSON(needs.prepare.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: sailSHMEM_hggcrt13_ubuntu2404_for_test
+          path: ci-build
+      - name: Create a fresh run-owned result directory
+        id: results
+        run: |
+          dir="$NAS_ROOT/results/${{ matrix.profile }}"
+          mkdir -p "$dir"
+          echo "directory=$dir" >> "$GITHUB_OUTPUT"
+          echo "uid=$(id -u)" >> "$GITHUB_OUTPUT"
+          echo "gid=$(id -g)" >> "$GITHUB_OUTPUT"
+      - uses: t-head/ci-infra/cluster-run@main
+        with:
+          image: ${{ env.VALIDATION_IMAGE }}
+          namespace: ppu-sched
+          launch_mode: ${{ matrix.nodes == 2 && 'master' || 'each-node' }}
+          nnodes: ${{ matrix.nodes == 2 && 2 || 0 }}
+          rack_policy: ${{ matrix.platform == 'm890p' && matrix.nodes == 2 && 'same' || '' }}
+          nproc_per_node: ${{ matrix.cards }}
+          node_selector: ${{ matrix.selector }}
+          timeout_minutes: 660
+          cleanup_policy: always
+          container_options: |
+            privileged: true
+            host_network: true
+            dns_policy: ClusterFirstWithHostNet
+          host_volumes: /dev/infiniband:/dev/infiniband
+          setup_command: |
+            cd /workspace/source
+            source .github/ci/setup-worker.sh '${{ matrix.profile }}' '${{ github.sha }}' for-test
+          command: |
+            set -e
+            cd /workspace/source
+            bash .github/ci/test-fulltest.sh '${{ matrix.profile }}' '/mnt${{ steps.results.outputs.directory }}' \
+              '${{ steps.results.outputs.uid }}' '${{ steps.results.outputs.gid }}'
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.results.outcome == 'success'
+        with:
+          name: sailshmem-fulltest-results-${{ matrix.profile }}
+          path: ${{ steps.results.outputs.directory }}/
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 14
+      - name: Record the persistent NAS result location
+        if: always() && steps.results.outcome == 'success'
+        run: echo '${{ steps.results.outputs.directory }}' >> "$GITHUB_STEP_SUMMARY"
+
+  publish:
+    name: Publish NAS results to Elasticsearch
+    if: ${{ always() && needs.prepare.result == 'success' && needs.build.result == 'success' }}
+    needs: [prepare, build, hardware]
+    runs-on: k8s-runner-group-cpu-thead
+    container:
+      image: ghcr.io/actions/actions-runner:latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Upload all result suites
+        run: |
+          python3 -B .github/xtest/es_report.py \
+            --root "$NAS_ROOT" --run-id '${{ github.run_id }}' --run-attempt '${{ github.run_attempt }}' \
+            --source-sha '${{ github.sha }}' --event '${{ github.event_name }}' \
+            --run-url '${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sailshmem-fulltest-es-summary
+          path: ${{ env.NAS_ROOT }}/es-upload-summary.json
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 30
+
+  gate:
+    name: sailSHMEM Fulltest Gate
+    if: always()
+    needs: [prepare, build, hardware, publish]
+    runs-on: ubuntu-24.04
+    permissions: {}
+    steps:
+      - name: Require the selected build and every hardware suite to pass
+        env:
+          PREPARE: ${{ needs.prepare.result }}
+          BUILD: ${{ needs.build.result }}
+          HARDWARE: ${{ needs.hardware.result }}
+          PUBLISH: ${{ needs.publish.result }}
+        run: |
+          echo "prepare=$PREPARE build=$BUILD hardware=$HARDWARE publish=$PUBLISH"
+          test "$PREPARE:$BUILD:$HARDWARE:$PUBLISH" = success:success:success:success
