@@ -6,7 +6,7 @@ sailSHMEM's own check-in, not a release/package publishing pipeline.
 
 | Build | Docker coverage | What runs |
 | --- | --- | --- |
-| HGGCRT 13 | PCCL `docker_release/ppu:sdk2.2.0-hggcrt3-ubuntu24.04-py312-20261005` + HPN SDK 2.1.3 | Build once; every worker restores this run's same archive and checks SHA-256 and source revision |
+| HGGCRT 13 | PCCL `docker_release/ppu:sdk2.2.1-hggcrt3-ubuntu24.04-py312-20261123` + HPN SDK 2.1.3 | Build once; every worker restores this run's same archive and checks SHA-256 and source revision |
 
 | Worker (one node) | Allocation | Reviewed cases |
 | --- | ---: | --- |
@@ -57,11 +57,12 @@ run after a failure. Build artifacts are retained for 7 days and results for 14.
 
 ## Dual-platform fulltest
 
-`sailshmem-fulltest.yml` follows PCCL's daily fulltest model, but uses the
-reusable `build-packages.yml` workflow to build only Ubuntu 24.04 / HGGCRT 13.
-Hardware starts only after that build succeeds and downloads the same run's
-`sailSHMEM_hggcrt13_ubuntu2404_for_test` artifact. The SDK-free bundle supplies
-the source, libraries and perftest binaries; the worker supplies its SDK.
+`sailshmem-fulltest.yml` follows PCCL's artifact-dispatch model. After the
+Ubuntu 24.04 / HGGCRT 13 row of `build-packages.yml` uploads
+`sailSHMEM_hggcrt13_ubuntu2404_for_test`, it dispatches fulltest with the
+artifact ID. Fulltest verifies the originating build, downloads that bundle
+once to NAS and shares it with all hardware workers. There is no independent
+fulltest schedule and no second package build. The worker supplies its SDK.
 
 | Profile | Cases | Allocation |
 | --- | ---: | --- |

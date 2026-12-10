@@ -18,7 +18,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  VALIDATION_IMAGE: download.t-head.cn/docker_release/ppu:sdk2.2.0-hggcrt3-ubuntu24.04-py312-20261005
+  VALIDATION_IMAGE: download.t-head.cn/docker_release/ppu:sdk2.2.1-hggcrt3-ubuntu24.04-py312-20261123
 
 jobs:
   prepare:

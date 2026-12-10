@@ -35,6 +35,7 @@ on:
 
 permissions:
   contents: read
+  actions: write
 
 concurrency:
   group: sailshmem-packages-${{ github.ref }}-${{ inputs.os || 'all' }}-${{ inputs.hggcrt || 'all' }}
@@ -128,7 +129,8 @@ jobs:
           retention-days: 14
           overwrite: true
           compression-level: 0
-      - name: Upload SDK-free for_test package
+      - id: for-test-artifact
+        name: Upload SDK-free for_test package
         if: matrix.for_test != ''
         uses: actions/upload-artifact@v4
         with:
@@ -140,6 +142,24 @@ jobs:
           retention-days: 14
           overwrite: true
           compression-level: 0
+      - name: Start full test for this bundle
+        if: matrix.for_test != '' && steps.for-test-artifact.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/github-script@v7
+        env:
+          BUILD_ARTIFACT_ID: ${{ steps.for-test-artifact.outputs.artifact-id }}
+        with:
+          script: |
+            const artifactId = process.env.BUILD_ARTIFACT_ID;
+            if (!/^[1-9]\d*$/.test(artifactId)) throw new Error('Missing for-test artifact ID');
+            await github.rest.actions.createWorkflowDispatch({
+              ...context.repo,
+              workflow_id: 'sailshmem-fulltest.yml',
+              ref: context.ref.replace(/^refs\/(heads|tags)\//, ''),
+              inputs: {build_artifact_id: artifactId, platform: 'all', nodes: 'all'},
+            });
+            core.info(`Dispatched fulltest for artifact ${artifactId} of build run ${context.runId}`);
       - name: Clean this job's staging directory
         if: always() && steps.staging.outputs.out != ''
         env:
