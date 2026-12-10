@@ -23,6 +23,18 @@ class SanityTests(unittest.TestCase):
             self.assertIn('/wl_nas/devops/${{ github.run_id }}-${{ github.run_attempt }}', text)
             self.assertNotIn('/wl_nas/devops/sailshmem', text)
 
+    def test_fulltest_is_dispatched_by_for_test_artifact(self):
+        root = DATA.parents[2]
+        build = (root / '.github/workflows/build-packages.yml').read_text()
+        fulltest = (root / '.github/workflows/sailshmem-fulltest.yml').read_text()
+        self.assertIn('id: for-test-artifact', build)
+        self.assertIn("workflow_id: 'sailshmem-fulltest.yml'", build)
+        self.assertIn('build_artifact_id: artifactId', build)
+        self.assertNotIn('cron:', fulltest)
+        self.assertNotIn('uses: ./.github/workflows/build-packages.yml', fulltest)
+        self.assertIn('artifact-ids: ${{ inputs.build_artifact_id }}', fulltest)
+        self.assertIn('needs: [prepare, bundle]', fulltest)
+
     def test_checked_in_coverage(self):
         m890p = load_cases('m890p')
         oam = load_cases('oam810e_eic')

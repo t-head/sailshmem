@@ -31,9 +31,11 @@ Actions zip, including the tarball and SHA-256 sidecar. Regular packages use the
 source/SDK comment are attached as item properties. There is no nvshmem-wrapper
 checkout, CUDA header conversion, or separate nvshmem package.
 
-The workflow is also reusable through `workflow_call`. `sailshmem-fulltest.yml`
-calls it with `os=ubuntu2404` and `hggcrt=13`, then consumes that run's
-SDK-free `for_test` artifact for the M890P and OAM-810E/EIC hardware jobs.
+After the Ubuntu 24.04 / HGGCRT 13 row uploads its SDK-free `for_test`
+artifact, it dispatches `sailshmem-fulltest.yml` with that artifact ID. The
+fulltest workflow verifies the originating build and downloads the bundle once
+to NAS for all M890P and OAM-810E/EIC hardware jobs; it does not rebuild the
+package or run from an independent schedule.
 
 Unzip the downloaded Actions artifact, run `sha256sum -c *.tar.gz.sha256`, then
 extract its tarball. `sailSHMEM/` contains the native libraries (including

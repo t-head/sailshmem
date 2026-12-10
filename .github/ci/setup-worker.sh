@@ -7,6 +7,7 @@ set +u  # SDK environment scripts reference optional unset variables.
 platform=${1:?missing platform}
 revision=${2:?missing source revision}
 package=${3:-sanity}
+artifact_dir=${4:-ci-build}
 bash .github/ci/ubuntu-deps.sh
 bash .github/ci/install-hpn.sh
 source /usr/local/PPU_SDK/envsetup.sh
@@ -17,9 +18,9 @@ if [[ $package == sanity ]]; then
     source ./envsetup.sh dev
 elif [[ $package == for-test ]]; then
     archive=sailSHMEM_hggcrt13_ubuntu2404_for_test.tar.gz
-    (cd ci-build && sha256sum -c "$archive.sha256")
+    (cd "$artifact_dir" && sha256sum -c "$archive.sha256")
     mkdir -p /workspace/sailshmem-for-test
-    tar -xzf "ci-build/$archive" -C /workspace/sailshmem-for-test
+    tar -xzf "$artifact_dir/$archive" -C /workspace/sailshmem-for-test
     root=/workspace/sailshmem-for-test
     grep -Fx "source=$revision" "$root/sailSHMEM_build/BUILD-INFO"
     test ! -e "$root/sailSHMEM/PPU_SDK"

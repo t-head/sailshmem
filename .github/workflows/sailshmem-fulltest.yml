@@ -1,22 +1,16 @@
 # Copyright (c) 2026 T-Head (Shanghai) Semiconductor Co., Ltd. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 name: sailSHMEM dual-platform fulltest
+run-name: sailSHMEM fulltest · build artifact ${{ inputs.build_artifact_id }}
 
+# build-packages.yml dispatches this run immediately after uploading for_test.
 on:
-  schedule:
-    # 22:00 Asia/Shanghai, Monday through Friday.
-    - cron: '0 14 * * 1-5'
-  # Validate the current revision on the dedicated custom branch.
-  push:
-    branches: [ci/package-for-test]
-    paths:
-      - '.github/workflows/sailshmem-fulltest.yml'
-      - '.github/workflows/build-packages.yml'
-      - '.github/package/**'
-      - '.github/ci/**'
-      - '.github/xtest/**'
   workflow_dispatch:
     inputs:
+      build_artifact_id:
+        description: GitHub Actions artifact ID of the for_test bundle built on this ref
+        required: true
+        type: string
       platform:
         description: Hardware platform
         type: choice
@@ -30,13 +24,14 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
-  group: sailshmem-fulltest-${{ github.ref }}-${{ inputs.platform || 'all' }}-${{ inputs.nodes || 'all' }}
+  group: sailshmem-fulltest-${{ inputs.build_artifact_id }}
   cancel-in-progress: false
 
 env:
-  VALIDATION_IMAGE: download.t-head.cn/docker_release/ppu:sdk2.2.0-hggcrt3-ubuntu24.04-py312-20261005
+  VALIDATION_IMAGE: download.t-head.cn/docker_release/ppu:sdk2.2.1-hggcrt3-ubuntu24.04-py312-20261123
   NAS_ROOT: /wl_nas/devops/${{ github.run_id }}-${{ github.run_attempt }}
 
 jobs:
@@ -68,19 +63,64 @@ jobs:
               print(f"::notice::{row['profile']}: {row['cases']} cases, {row['cards']} cards per node", file=sys.stderr)
           PY
 
-  build:
-    name: Build Ubuntu 24.04 / HGGCRT 13 for_test
+  bundle:
+    name: Verify and download the for_test bundle
     needs: prepare
-    uses: ./.github/workflows/build-packages.yml
-    with:
-      os: ubuntu2404
-      hggcrt: '13'
-    secrets: inherit
+    runs-on: k8s-runner-group-cpu-thead
+    container:
+      image: ghcr.io/actions/actions-runner:latest
+    timeout-minutes: 90
+    outputs:
+      build_run_id: ${{ steps.origin.outputs.run_id }}
+      source_sha: ${{ steps.origin.outputs.source_sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - id: origin
+        name: Verify the artifact comes from this ref's package build
+        uses: actions/github-script@v7
+        env:
+          BUILD_ARTIFACT_ID: ${{ inputs.build_artifact_id }}
+        with:
+          script: |
+            const artifactId = process.env.BUILD_ARTIFACT_ID;
+            if (!/^[1-9]\d*$/.test(artifactId)) throw new Error('Expected a numeric build artifact ID');
+            const {data: artifact} = await github.rest.actions.getArtifact({...context.repo, artifact_id: artifactId});
+            if (artifact.expired || artifact.name !== 'sailSHMEM_hggcrt13_ubuntu2404_for_test') {
+              throw new Error('Expected an unexpired sailSHMEM for_test bundle');
+            }
+            const runId = artifact.workflow_run?.id;
+            if (!runId) throw new Error('Artifact has no source run');
+            const {data: run} = await github.rest.actions.getWorkflowRun({...context.repo, run_id: runId});
+            if (run.path !== '.github/workflows/build-packages.yml' ||
+                run.head_repository?.full_name !== `${context.repo.owner}/${context.repo.repo}` ||
+                run.head_branch !== context.ref.replace(/^refs\/(heads|tags)\//, '') ||
+                !['schedule', 'push', 'workflow_dispatch'].includes(run.event)) {
+              throw new Error('Expected a build-packages run from this repository and ref');
+            }
+            core.setOutput('run_id', String(runId));
+            core.setOutput('source_sha', run.head_sha);
+            core.info(`Using artifact ${artifactId} from ${run.html_url}`);
+      - name: Download once and verify the complete bundle
+        uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ inputs.build_artifact_id }}
+          run-id: ${{ steps.origin.outputs.run_id }}
+          github-token: ${{ github.token }}
+          merge-multiple: true
+          path: ${{ env.NAS_ROOT }}/for-test
+      - name: Verify the tarball and SHA-256 sidecar
+        run: |
+          cd "$NAS_ROOT/for-test"
+          test -s sailSHMEM_hggcrt13_ubuntu2404_for_test.tar.gz
+          test -s sailSHMEM_hggcrt13_ubuntu2404_for_test.tar.gz.sha256
+          sha256sum -c sailSHMEM_hggcrt13_ubuntu2404_for_test.tar.gz.sha256
 
   hardware:
     name: Fulltest (${{ matrix.profile }})
-    needs: [prepare, build]
-    if: ${{ !cancelled() && needs.build.result == 'success' }}
+    needs: [prepare, bundle]
+    if: ${{ !cancelled() && needs.bundle.result == 'success' }}
     runs-on: k8s-runner-group-cpu-thead
     container:
       image: ghcr.io/actions/actions-runner:latest
@@ -93,10 +133,6 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@v4
-        with:
-          name: sailSHMEM_hggcrt13_ubuntu2404_for_test
-          path: ci-build
       - name: Create a fresh run-owned result directory
         id: results
         run: |
@@ -123,7 +159,8 @@ jobs:
           host_volumes: /dev/infiniband:/dev/infiniband
           setup_command: |
             cd /workspace/source
-            source .github/ci/setup-worker.sh '${{ matrix.profile }}' '${{ github.sha }}' for-test
+            source .github/ci/setup-worker.sh '${{ matrix.profile }}' '${{ needs.bundle.outputs.source_sha }}' \
+              for-test '/mnt${{ env.NAS_ROOT }}/for-test'
           command: |
             set -e
             cd /workspace/source
@@ -143,8 +180,8 @@ jobs:
 
   publish:
     name: Publish NAS results to Elasticsearch
-    if: ${{ always() && needs.prepare.result == 'success' && needs.build.result == 'success' }}
-    needs: [prepare, build, hardware]
+    if: ${{ always() && needs.prepare.result == 'success' && needs.bundle.result == 'success' }}
+    needs: [prepare, bundle, hardware]
     runs-on: k8s-runner-group-cpu-thead
     container:
       image: ghcr.io/actions/actions-runner:latest
@@ -157,7 +194,7 @@ jobs:
         run: |
           python3 -B .github/xtest/es_report.py \
             --root "$NAS_ROOT" --run-id '${{ github.run_id }}' --run-attempt '${{ github.run_attempt }}' \
-            --source-sha '${{ github.sha }}' --event '${{ github.event_name }}' \
+            --source-sha '${{ needs.bundle.outputs.source_sha }}' --event '${{ github.event_name }}' \
             --run-url '${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}'
       - uses: actions/upload-artifact@v4
         if: always()
@@ -171,16 +208,16 @@ jobs:
   gate:
     name: sailSHMEM Fulltest Gate
     if: always()
-    needs: [prepare, build, hardware, publish]
+    needs: [prepare, bundle, hardware, publish]
     runs-on: ubuntu-24.04
     permissions: {}
     steps:
       - name: Require the selected build and every hardware suite to pass
         env:
           PREPARE: ${{ needs.prepare.result }}
-          BUILD: ${{ needs.build.result }}
+          BUNDLE: ${{ needs.bundle.result }}
           HARDWARE: ${{ needs.hardware.result }}
           PUBLISH: ${{ needs.publish.result }}
         run: |
-          echo "prepare=$PREPARE build=$BUILD hardware=$HARDWARE publish=$PUBLISH"
-          test "$PREPARE:$BUILD:$HARDWARE:$PUBLISH" = success:success:success:success
+          echo "prepare=$PREPARE bundle=$BUNDLE hardware=$HARDWARE publish=$PUBLISH"
+          test "$PREPARE:$BUNDLE:$HARDWARE:$PUBLISH" = success:success:success:success
