@@ -13,7 +13,7 @@ if [[ $platform == *-2n ]]; then
     args+=(--hostfile "$CLUSTER_HOSTS_FILE")
 fi
 if [[ ${SAILSHMEM_FULLTEST:-0} == 1 ]]; then
-    args+=(--continue-after-failure)
+    args+=(--continue-after-failure --split-output)
 fi
 logs=$(mktemp -d)
 trap 'rm -rf "$logs"' EXIT

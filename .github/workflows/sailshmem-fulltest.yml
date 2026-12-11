@@ -170,7 +170,7 @@ jobs:
         if: always() && steps.results.outcome == 'success'
         with:
           name: sailshmem-fulltest-results-${{ matrix.profile }}
-          path: ${{ steps.results.outputs.directory }}/
+          path: ${{ steps.results.outputs.directory }}/results.jsonl
           if-no-files-found: error
           overwrite: true
           retention-days: 14
@@ -178,37 +178,10 @@ jobs:
         if: always() && steps.results.outcome == 'success'
         run: echo '${{ steps.results.outputs.directory }}' >> "$GITHUB_STEP_SUMMARY"
 
-  publish:
-    name: Publish NAS results to Elasticsearch
-    if: ${{ always() && needs.prepare.result == 'success' && needs.bundle.result == 'success' }}
-    needs: [prepare, bundle, hardware]
-    runs-on: k8s-runner-group-cpu-thead
-    container:
-      image: ghcr.io/actions/actions-runner:latest
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - name: Upload all result suites
-        run: |
-          python3 -B .github/xtest/es_report.py \
-            --root "$NAS_ROOT" --run-id '${{ github.run_id }}' --run-attempt '${{ github.run_attempt }}' \
-            --source-sha '${{ needs.bundle.outputs.source_sha }}' --event '${{ github.event_name }}' \
-            --run-url '${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}'
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: sailshmem-fulltest-es-summary
-          path: ${{ env.NAS_ROOT }}/es-upload-summary.json
-          if-no-files-found: error
-          overwrite: true
-          retention-days: 30
-
   gate:
     name: sailSHMEM Fulltest Gate
     if: always()
-    needs: [prepare, bundle, hardware, publish]
+    needs: [prepare, bundle, hardware]
     runs-on: ubuntu-24.04
     permissions: {}
     steps:
@@ -217,7 +190,6 @@ jobs:
           PREPARE: ${{ needs.prepare.result }}
           BUNDLE: ${{ needs.bundle.result }}
           HARDWARE: ${{ needs.hardware.result }}
-          PUBLISH: ${{ needs.publish.result }}
         run: |
-          echo "prepare=$PREPARE bundle=$BUNDLE hardware=$HARDWARE publish=$PUBLISH"
-          test "$PREPARE:$BUNDLE:$HARDWARE:$PUBLISH" = success:success:success:success
+          echo "prepare=$PREPARE bundle=$BUNDLE hardware=$HARDWARE"
+          test "$PREPARE:$BUNDLE:$HARDWARE" = success:success:success
