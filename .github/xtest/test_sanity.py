@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 import contextlib
 import io
+import json
 import os
 import shutil
 import tempfile
@@ -34,6 +35,14 @@ class SanityTests(unittest.TestCase):
         self.assertNotIn('uses: ./.github/workflows/build-packages.yml', fulltest)
         self.assertIn('artifact-ids: ${{ inputs.build_artifact_id }}', fulltest)
         self.assertIn('needs: [prepare, bundle]', fulltest)
+
+    def test_fulltest_github_artifacts_only_results_jsonl(self):
+        root = DATA.parents[2]
+        fulltest = (root / '.github/workflows/sailshmem-fulltest.yml').read_text()
+        self.assertIn('path: ${{ steps.results.outputs.directory }}/results.jsonl', fulltest)
+        self.assertNotIn('es_report.py', fulltest)
+        self.assertNotIn('  publish:', fulltest)
+        self.assertIn('needs: [prepare, bundle, hardware]', fulltest)
 
     def test_checked_in_coverage(self):
         m890p = load_cases('m890p')
@@ -193,6 +202,23 @@ class SanityTests(unittest.TestCase):
             self.assertEqual(len(list(out.glob('*.log'))), 4)
             root = ET.parse(out / 'junit.xml').getroot()
             self.assertEqual((root.get('tests'), root.get('failures')), ('4', '3'))
+
+    def test_fulltest_stdout_stderr_files_and_performance_source(self):
+        cases = load_cases('m890p')[:1]
+        def launch(argv, env, stdout, timeout, stderr):
+            stdout.write('&&&& PERF shmem_atomic_bw___None___size__4___bw 1.5 +GB/sec\n')
+            stderr.write('worker stderr\n')
+            return 0
+        with tempfile.TemporaryDirectory() as temp, patch('run_cases.launch', side_effect=launch):
+            out = Path(temp)
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(run(cases, Path('/build/perftest'), 'eth0', out, {}, split_output=True), 0)
+            key = cases[0]['case_id']
+            self.assertIn('&&&& PERF', (out / f'{key}.out').read_text())
+            self.assertEqual((out / f'{key}.err').read_text(), 'worker stderr\n')
+            record = json.loads((out / 'results.jsonl').read_text().splitlines()[0])
+            self.assertEqual((record['stdout'], record['stderr']), (f'{key}.out', f'{key}.err'))
+            self.assertEqual(record['measurements'][0]['value'], 1.5)
 
     def test_real_subprocess_success_and_timeout(self):
         with tempfile.TemporaryDirectory() as temp:

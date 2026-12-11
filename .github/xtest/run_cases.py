@@ -88,10 +88,11 @@ def measurements(log):
     return result
 
 
-def launch(command, env, stream, timeout):
+def launch(command, env, stream, timeout, error_stream=None):
     # Signal the whole local MPI process group, not only its launcher. Always
     # report a timeout even if the launcher exits cleanly on SIGTERM.
-    with subprocess.Popen(command, env=env, stdout=stream, stderr=subprocess.STDOUT,
+    with subprocess.Popen(command, env=env, stdout=stream,
+                          stderr=subprocess.STDOUT if error_stream is None else error_stream,
                           start_new_session=True) as process:
         try:
             return process.wait(timeout=timeout)
@@ -105,7 +106,8 @@ def launch(command, env, stream, timeout):
             return 124
 
 
-def run(cases, binary_dir, interface, output, env, hostfile=None, continue_after_failure=False):
+def run(cases, binary_dir, interface, output, env, hostfile=None, continue_after_failure=False,
+        split_output=False):
     if hostfile is not None:
         hosts = [line.split()[0] for line in hostfile.read_text().splitlines() if line.strip()]
         if len(hosts) != 2 or len(set(hosts)) != 2:
@@ -147,17 +149,31 @@ def run(cases, binary_dir, interface, output, env, hostfile=None, continue_after
                        *rank_prefix, str(binary_dir / case['binary']), *shlex.split(case['args'])]
             print(f'{key}: {shlex.join(command)}', flush=True)
             log = output / f'{key}.log'
+            stdout_path = output / f'{key}.out'
+            stderr_path = output / f'{key}.err'
             start = time.monotonic()
             with log.open('w') as stream:
                 print(shlex.join(command), file=stream, flush=True)
-                rc = launch(command, env, stream, int(case['timeout']))
+                if split_output:
+                    with stdout_path.open('w') as stdout, stderr_path.open('w') as stderr:
+                        print(shlex.join(command), file=stdout, flush=True)
+                        rc = launch(command, env, stdout, int(case['timeout']), stderr)
+                    with stdout_path.open(errors='replace') as source:
+                        stream.write(source.read())
+                    with stderr_path.open(errors='replace') as source:
+                        stream.write(source.read())
+                else:
+                    rc = launch(command, env, stream, int(case['timeout']))
             error = f'command returned {rc}' if rc else ''
-            with log.open(errors='replace') as stream:
+            with (stdout_path if split_output else log).open(errors='replace') as stream:
                 samples = measurements(stream)
             if not error and not any(m['value'] > 0 for m in samples):
                 error = 'no valid benchmark measurement'
             results.write(json.dumps({**base, 'status': 'FAILED' if error else 'PASSED', 'return_code': rc,
-                                      'error': error, 'log': log.name, 'duration_seconds': time.monotonic() - start,
+                                      'error': error, 'log': log.name,
+                                      'stdout': stdout_path.name if split_output else '',
+                                      'stderr': stderr_path.name if split_output else '',
+                                      'duration_seconds': time.monotonic() - start,
                                       'measurements': samples}) + '\n')
             results.flush()
             item = ET.SubElement(report, 'testcase', classname=f"{case['plan']}.{case['suite']}",
@@ -183,6 +199,7 @@ if __name__ == '__main__':
     parser.add_argument('--output', type=Path)
     parser.add_argument('--hostfile', type=Path)
     parser.add_argument('--continue-after-failure', action='store_true')
+    parser.add_argument('--split-output', action='store_true')
     args = parser.parse_args()
     cases = load_cases(args.platform)
     if args.validate_only:
@@ -197,4 +214,4 @@ if __name__ == '__main__':
             count = max(int(case['ranks_per_node']) for case in cases)
             env['HGGC_VISIBLE_DEVICES'] = allocated_devices(os.getenv('NVIDIA_VISIBLE_DEVICES', ''), count)
         raise SystemExit(run(cases, args.binary_dir.resolve(), args.mpi_interface, args.output, env, args.hostfile,
-                             args.continue_after_failure))
+                             args.continue_after_failure, args.split_output))

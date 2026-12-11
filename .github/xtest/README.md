@@ -79,17 +79,19 @@ come from the pinned testsuites revision: SHM uses 2/4/8 ranks and 810E EIC uses
 respectively. No fulltest case allowlist is applied. Manual dispatch
 can select `m890p` or `oam810e_eic`, and one or two nodes. Scheduled fulltest runs
 at 22:00 Asia/Shanghai on weekdays. Use **sailSHMEM Fulltest Gate** as its gate;
-result artifacts follow the same JUnit and per-case log contract as sanity.
+GitHub result artifacts contain only `results.jsonl`; JUnit and per-case logs remain in NAS.
 
 Every case also records the `UploadResult.suite` from its source file in
 `results.jsonl`: `sailSHMEM_shm_func`, `sailSHMEM_perf_icn`,
 `sailSHMEM_shm_perf_rdma`, `sailSHMEM_eic_func`, or `sailSHMEM_eic_perf_rdma`.
 Results remain under `/wl_nas/devops/<run>-<attempt>/results` on the runner,
 and `/mnt/wl_nas/devops/<run>-<attempt>/results` in the cluster container.
-The publish job sends all available records, including failures, to the daily
-`xtest_sailshmem_test_YYYYMMDD` Elasticsearch index and leaves an
-`es-upload-summary.json` with per-suite counts in NAS. Fulltest never skips the
-rest of a two-node plan after an individual failure.
+The NAS directory is the comm-agent input for subsequent parsing and ES
+reporting. Each fulltest case also retains `<case_id>.out` and `<case_id>.err`;
+performance is parsed only from `.out`, and `results.jsonl` records the relative
+stdout/stderr/log paths. GitHub does not connect to Elasticsearch and stores only
+`results.jsonl` as the fulltest result artifact. Fulltest never skips the rest
+of a two-node plan after an individual failure.
 
 ## Reproducing the export
 
