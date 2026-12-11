@@ -298,17 +298,33 @@ __device__ NVSHMEMI_DEVICE_ALWAYS_INLINE void nvshmemi_memcpy_threadgroup(
 #if defined(__clang_llvm_bitcode_lib__) || defined(NVSHMEM_BUILD_LTOIR_LIBRARY)
         uint32_t *__restrict__ dst_p = (uint32_t *)dst;
         const uint32_t *__restrict__ src_p = (const uint32_t *)src;
+        /* Generic, not st.global: a get may copy into a shared-memory destination. */
         for (size_t i = myIdx * 4; i < nelems * 4; i += groupSize * 4) {
-            asm volatile("ppu.st.volatile.global.v4.u32 [%0], {%1,%2,%3,%4};" ::"l"((dst_p + i)),
+            asm volatile("ppu.st.volatile.v4.u32 [%0], {%1,%2,%3,%4};" ::"l"((dst_p + i)),
                          "r"(*(src_p + i)), "r"(*(src_p + i + 1)), "r"(*(src_p + i + 2)),
                          "r"(*(src_p + i + 3)));
         }
 #else
         int4 *__restrict__ dst_p = (int4 *)dst;
         const int4 *__restrict__ src_p = (const int4 *)src;
-        for (size_t i = myIdx; i < nelems; i += groupSize) {
-            uint4 val = __ppu_global_load_volatile_b32x4((const void *)(src_p + i));
-            __ppu_global_store_volatile_b32x4((volatile void *)(dst_p + i), val);
+        if (__isGlobal(dst) && __isGlobal(src)) {
+            for (size_t i = myIdx; i < nelems; i += groupSize) {
+                uint4 val = __ppu_global_load_volatile_b32x4((const void *)(src_p + i));
+                __ppu_global_store_volatile_b32x4((volatile void *)(dst_p + i), val);
+            }
+        } else {
+            /* Keep the cold generic path compact so the global fast path retains unrolling. */
+#pragma unroll 1
+            for (size_t i = myIdx; i < nelems; i += groupSize) {
+                uint32_t v0, v1, v2, v3;
+                asm volatile("ppu.ld.volatile.v4.u32 {%0,%1,%2,%3}, [%4];"
+                             : "=r"(v0), "=r"(v1), "=r"(v2), "=r"(v3)
+                             : "l"(src_p + i)
+                             : "memory");
+                asm volatile("ppu.st.volatile.v4.u32 [%0], {%1,%2,%3,%4};" ::"l"(dst_p + i), "r"(v0),
+                             "r"(v1), "r"(v2), "r"(v3)
+                             : "memory");
+            }
         }
 #endif
         len -= nelems * 16;
