@@ -34,7 +34,7 @@ class smem_registration_guard {
     }
 };
 
-template <SMEMToggle SMEM_MODE, bool USE_BULK>
+template <SMEMToggle SMEM_MODE>
 __global__ void bw(double *data_d, volatile unsigned int *counter_d, int len, int pe,
                   int iter, unsigned int logical_blocks) {
     extern __shared__ char nvshmem_smem[];
@@ -49,13 +49,8 @@ __global__ void bw(double *data_d, volatile unsigned int *counter_d, int len, in
 
     peer = !pe;
     for (i = 0; i < iter; i++) {
-        if (USE_BULK) {
-            nvshmemx_double_get_nbi_block_bulk(data_d + (bid * (len / nblocks)),
-                                               data_d + (bid * (len / nblocks)), len / nblocks, peer);
-        } else {
-            nvshmemx_double_get_nbi_block(data_d + (bid * (len / nblocks)),
-                                          data_d + (bid * (len / nblocks)), len / nblocks, peer);
-        }
+        nvshmemx_double_get_nbi_block(data_d + (bid * (len / nblocks)),
+                                      data_d + (bid * (len / nblocks)), len / nblocks, peer);
         // synchronizing across blocks
         __syncthreads();
         if (!tid) {
@@ -100,16 +95,7 @@ int main(int argc, char *argv[]) {
     double *h_bw = NULL, *h_bw_total = NULL;
     double *d_bw = NULL, *d_bw_sum = NULL;
 
-    bw_fn_t bw_fn;
-    if (use_smem && use_bulk) {
-        bw_fn = bw<SMEMToggle::ENABLE, true>;
-    } else if (use_smem && !use_bulk) {
-        bw_fn = bw<SMEMToggle::ENABLE, false>;
-    } else if (!use_smem && use_bulk) {
-        bw_fn = bw<SMEMToggle::DISABLE, true>;
-    } else {
-        bw_fn = bw<SMEMToggle::DISABLE, false>;
-    }
+    bw_fn_t bw_fn = use_smem ? bw<SMEMToggle::ENABLE> : bw<SMEMToggle::DISABLE>;
     int smem_size = use_smem ? nvshmemx_ask_smem(NVSHMEMX_SMEM_RECOMMENDED) : 0;
     int iter = iters;
     int skip = warmup_iters;
@@ -130,13 +116,8 @@ int main(int argc, char *argv[]) {
         goto finalize;
     }
     if (use_smem) {
-        if (use_bulk) {
-            HGGC_CHECK(hggcFuncSetAttribute(bw<SMEMToggle::ENABLE, true>,
-                                            hggcFuncAttributeMaxDynamicSharedMemorySize, smem_size));
-        } else {
-            HGGC_CHECK(hggcFuncSetAttribute(bw<SMEMToggle::ENABLE, false>,
-                                            hggcFuncAttributeMaxDynamicSharedMemorySize, smem_size));
-        }
+        HGGC_CHECK(hggcFuncSetAttribute(bw<SMEMToggle::ENABLE>,
+                                        hggcFuncAttributeMaxDynamicSharedMemorySize, smem_size));
     }
     if (use_mmap) {
         data_d = (double *)allocate_mmap_buffer(max_size, mem_handle_type, use_egm, true);

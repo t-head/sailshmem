@@ -356,7 +356,6 @@ extern bool use_graph;
 extern bool use_mmap;
 extern bool use_egm;
 extern bool use_smem;
-extern bool use_bulk;
 
 extern int use_cubin;
 

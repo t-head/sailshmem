@@ -343,10 +343,6 @@ void nvshmemx_signal_wait_until_on_stream(uint64_t *sig_addr, int cmp, uint64_t 
     __device__ void nvshmemx_##NAME##_put_warp(TYPE *dest, const TYPE *source, size_t nelems,  \
                                                int pe);                                        \
     __device__ void nvshmemx_##NAME##_put_block(TYPE *dest, const TYPE *source, size_t nelems, \
-                                                int pe);                                       \
-    __device__ void nvshmemx_##NAME##_put_warp_bulk(TYPE *dest, const TYPE *source, size_t nelems,  \
-                                               int pe);                                        \
-    __device__ void nvshmemx_##NAME##_put_block_bulk(TYPE *dest, const TYPE *source, size_t nelems, \
                                                 int pe);
 
 NVSHMEMI_REPT_FOR_STANDARD_RMA_TYPES(NVSHMEMX_DECL_TYPE_PUT_THREADGROUP)
@@ -449,10 +445,6 @@ NVSHMEMI_REPT_FOR_SIZES(NVSHMEMX_DECL_SIZE_IPUT_THREADGROUP)
                                                    int pe);                                        \
     __device__ void nvshmemx_##NAME##_put_nbi_block(TYPE *dest, const TYPE *source, size_t nelems, \
                                                     int pe);                                       \
-    __device__ void nvshmemx_##NAME##_put_nbi_warp_bulk(TYPE *dest, const TYPE *source, size_t nelems,  \
-                                                   int pe);                                        \
-    __device__ void nvshmemx_##NAME##_put_nbi_block_bulk(TYPE *dest, const TYPE *source, size_t nelems, \
-                                                    int pe);                                       \
     __device__ void sailshmemx_##NAME##_put_nbi_warp_with_ep(TYPE *dest, const TYPE *source, size_t nelems,  \
                                                    int pe, int ep_idx);                                    \
     __device__ void sailshmemx_##NAME##_put_nbi_warp_with_ep_hint(TYPE *dest, const TYPE *source,             \
@@ -483,10 +475,6 @@ __device__ void nvshmemx_putmem_nbi_block(void *dest, const void *source, size_t
     __device__ void nvshmemx_##NAME##_get_warp(TYPE *dest, const TYPE *source, size_t nelems,  \
                                                int pe);                                        \
     __device__ void nvshmemx_##NAME##_get_block(TYPE *dest, const TYPE *source, size_t nelems, \
-                                                int pe);                                       \
-    __device__ void nvshmemx_##NAME##_get_warp_bulk(TYPE *dest, const TYPE *source, size_t nelems,  \
-                                               int pe);                                        \
-    __device__ void nvshmemx_##NAME##_get_block_bulk(TYPE *dest, const TYPE *source, size_t nelems, \
                                                 int pe);
 
 NVSHMEMI_REPT_FOR_STANDARD_RMA_TYPES(NVSHMEMX_DECL_TYPE_GET_THREADGROUP)
@@ -525,10 +513,6 @@ NVSHMEMI_REPT_FOR_SIZES(NVSHMEMX_DECL_SIZE_IGET_THREADGROUP)
     __device__ void nvshmemx_##NAME##_get_nbi_warp(TYPE *dest, const TYPE *source, size_t nelems,  \
                                                    int pe);                                        \
     __device__ void nvshmemx_##NAME##_get_nbi_block(TYPE *dest, const TYPE *source, size_t nelems, \
-                                                    int pe);                                       \
-    __device__ void nvshmemx_##NAME##_get_nbi_warp_bulk(TYPE *dest, const TYPE *source, size_t nelems,  \
-                                                   int pe);                                        \
-    __device__ void nvshmemx_##NAME##_get_nbi_block_bulk(TYPE *dest, const TYPE *source, size_t nelems, \
                                                     int pe);
 
 NVSHMEMI_REPT_FOR_STANDARD_RMA_TYPES(NVSHMEMX_DECL_TYPE_GET_NBI_THREADGROUP)
