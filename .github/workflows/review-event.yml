@@ -2,6 +2,9 @@ name: sailSHMEM review activity
 run-name: "sailSHMEM review for PR #${{ github.event.pull_request.number }}"
 
 on:
+  pull_request_target:
+    branches: [main, 'release/**']
+    types: [opened, reopened, ready_for_review, synchronize, edited, review_requested, review_request_removed]
   pull_request_review:
     types: [submitted, edited, dismissed]
 

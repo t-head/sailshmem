@@ -6,7 +6,7 @@ It invites the primary module Maintainer and rotates through one Reviewer per
 selected module, up to two modules. Rotation skips the author and Reviewers
 without write access. If a needed Maintainer or Reviewer lacks access, the
 gate waits for an eligible account. An existing classification survives later
-pushes. Retargeting the PR to a different branch starts a new classification. Manage additional
+pushes. Retargeting the PR starts a new classification. Manage additional
 requests and cancellations in the **Reviewers** sidebar.
 
 **PCCL Review Gate** requires every invited roster member to approve the
@@ -14,21 +14,41 @@ current commit. The minimum coverage is two distinct roster members, including
 an invited Maintainer from any module. An eligible author who maintains an
 affected module covers the Maintainer slot. At least one other member must
 approve. Reviewers who only approved an older commit are invited again. For a
-stalled gate, run **Refresh sailSHMEM
-review gate** on `main` with the PR number.
+stalled gate, run **Refresh sailSHMEM review gate** on `main` with the PR number.
 
-The trusted workflow reads GitHub review events and stores reviewer choices
-and rotation on the separate `workflow/review` branch. Limit edits there to
-the workflow and authorized maintainers. Use a separate head commit for each
-open PR. The approval check requires the review notification workflow to be
-deployed on the target branch and unchanged on the PR revision.
+The trusted workflow resets the status when it receives a PR or review event,
+before waiting for the reviewer assignment queue. Roster changes refresh open
+PRs, and scheduled runs recheck repository access every 15 minutes. After an
+access change, a maintainer can send the `review-eligibility-changed` repository
+dispatch event for an immediate refresh.
+
+The workflow stores reviewer choices and rotation on `workflow/review`. Limit
+edits there to the workflow and authorized maintainers. Use a separate head
+commit for each open PR. To update a review notification workflow, change one
+relay per PR. The other relay must match the target branch until the change
+has merged.
 
 For PR check-in, authors with Write, Maintain, or Admin access can run CI
 immediately from a branch in this repository. Other same-repository PRs wait
 for human approval before building. Merge approval is checked independently.
 
-After deployment, update an open test PR to include the deployed notification
-workflow. Verify the invitations, current-commit approval, dismissal and
-refresh after a push. Enable the **sailSHMEM module review** ruleset only once
-the **PCCL Review Gate** status is visible and passing on that PR. The existing
-**sailSHMEM Tests Gate** continues to provide the independent CI check.
+## Enabling the gate
+
+Install a dedicated GitHub App on this repository with Commit statuses set to
+Read and write. Configure `REVIEW_GATE_APP_ID` and
+`REVIEW_GATE_APP_PRIVATE_KEY` as an environment variable and secret in
+`review-gate`, with deployments restricted to the `main` branch. The App
+issues the review status and GitHub Actions manages invitations and rotation.
+
+Use an open PR that contains the deployed review relays to verify invitations,
+current-commit approval, dismissal, and refresh after a push. Verify that the
+status comes from the dedicated App. Pin that App as the expected source for
+**PCCL Review Gate** in the **sailSHMEM module review** ruleset.
+
+To enforce fresh approval checks on the merge candidate, configure a squash
+merge queue on `main` with build concurrency and merge group size both set to
+one. The gate checks the queued candidate against the PR's current reviews and
+repository access. Review events also refresh the pending merge candidate.
+Verify that each required organization check reports on merge-group commits,
+along with **sailSHMEM Tests Gate** and the App-issued **PCCL Review Gate**,
+before requiring the queue.

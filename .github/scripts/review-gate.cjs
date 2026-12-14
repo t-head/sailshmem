@@ -2,7 +2,8 @@
 
 const modules = require('../review-modules.json');
 const CHECK = 'PCCL Review Gate';
-const SIGNAL = '.github/workflows/review-event.yml';
+const SIGNALS = ['.github/workflows/review-event.yml', '.github/workflows/review-event-backup.yml'];
+const QUEUE_SIGNAL = '.github/workflows/review-queue-event.yml';
 const STATE = 'workflow/review';
 const WRITE = new Set(['write', 'maintain', 'admin']);
 const VERDICTS = new Set(['APPROVED', 'CHANGES_REQUESTED', 'DISMISSED']);
@@ -17,12 +18,109 @@ function identify(context) {
   } else if (eventName === 'workflow_run') {
     const run = payload.workflow_run;
     const title = /^sailSHMEM review for PR #(\d+)$/.exec(run.display_title);
-    if (run.event !== 'pull_request_review' ||
-        run.path.split('@')[0] !== SIGNAL || run.repository.id !== payload.repository.id || !title) return;
+    const path = run.path.split('@')[0];
+    const review = SIGNALS.includes(path) && run.event === 'pull_request_review';
+    const activity = path === SIGNALS[0] && run.event === 'pull_request_target';
+    if ((!review && !activity) || run.repository.id !== payload.repository.id || !title) return;
     number = Number(title[1]);
     if (run.pull_requests.length && !run.pull_requests.some(pr => pr.number === number)) return;
   }
   return Number.isSafeInteger(number) && number > 0 ? number : undefined;
+}
+
+function supported(pr) {
+  return pr.state === 'open' && !pr.draft &&
+    (pr.base.ref === 'main' || pr.base.ref.startsWith('release/'));
+}
+
+async function queuedTarget(github, repo) {
+  const result = await github.graphql(`
+    query QueueEntry($owner: String!, $repo: String!) {
+      repository(owner: $owner, name: $repo) {
+        mergeQueue(branch: "main") {
+          entries(first: 1) {
+            nodes {
+              headCommit { oid }
+              pullRequest { number headRefOid }
+            }
+          }
+        }
+      }
+    }`, repo);
+  const entry = result.repository.mergeQueue?.entries.nodes[0];
+  if (!entry?.headCommit?.oid) return;
+  return {number: entry.pullRequest.number, head: entry.pullRequest.headRefOid, merge_sha: entry.headCommit.oid};
+}
+
+async function withQueueTarget(github, repo, selected) {
+  if (!selected.length) return selected;
+  const queued = await queuedTarget(github, repo);
+  return queued && selected.some(target => target.number === queued.number) ?
+    [...selected, queued] : selected;
+}
+
+function sameTarget(a, b) {
+  return a?.number === b.number && a.head === b.head && a.merge_sha === b.merge_sha;
+}
+
+async function targets(github, context) {
+  const {repo, eventName, payload} = context;
+  if (['push', 'schedule', 'repository_dispatch'].includes(eventName)) {
+    const open = await github.paginate(github.rest.pulls.list, {...repo, state: 'open', per_page: 100});
+    return withQueueTarget(github, repo, open.filter(supported).map(pr => ({number: pr.number})));
+  }
+  const run = payload.workflow_run;
+  if (eventName === 'workflow_run' && run.event === 'merge_group') {
+    const title = /^sailSHMEM merge check ([0-9a-f]{40})$/.exec(run.display_title);
+    if (run.path.split('@')[0] !== QUEUE_SIGNAL || run.repository.id !== payload.repository.id ||
+        title?.[1] !== run.head_sha) return [];
+    const target = await queuedTarget(github, repo);
+    return target?.merge_sha === run.head_sha ? [target] : [];
+  }
+  const number = identify(context);
+  if (!number) return [];
+  const {data: pr} = await github.rest.pulls.get({...repo, pull_number: number});
+  if (!supported(pr)) return [];
+  if (run?.event === 'pull_request_review' && !run.pull_requests.length &&
+      (run.head_repository?.id !== pr.head.repo?.id || run.head_branch !== pr.head.ref)) return [];
+  return withQueueTarget(github, repo, [{number}]);
+}
+
+function publisher(github, context, token, slug) {
+  if (!token || !slug) throw new Error('A dedicated review status App is required');
+  const repo = context.repo;
+  const url = `https://github.com/${repo.owner}/${repo.repo}/actions/runs/${context.runId}`;
+  return async (sha, state, description) => {
+    if (!/^[0-9a-f]{40}$/.test(sha)) throw new Error('Invalid status commit');
+    const {data: statuses} = await github.rest.repos.listCommitStatusesForRef({
+      ...repo, ref: sha, per_page: 100,
+    });
+    const last = statuses.find(status => status.context === CHECK && status.creator?.login === `${slug}[bot]`);
+    const invalidation = state === 'pending' && description === 'Checking module review requirements';
+    if (last?.state === state && last.description === description &&
+        (!invalidation || last.target_url === url)) return;
+    const pendingRun = Number(last?.target_url?.match(/\/actions\/runs\/(\d+)$/)?.[1]);
+    if (state === 'success' && last?.state === 'pending' &&
+        last.description === 'Checking module review requirements' && pendingRun > context.runId) return;
+    const response = await fetch(`https://api.github.com/repos/${repo.owner}/${repo.repo}/statuses/${sha}`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        Accept: 'application/vnd.github+json',
+        'Content-Type': 'application/json',
+        'X-GitHub-Api-Version': '2022-11-28',
+      },
+      body: JSON.stringify({state, description, context: CHECK, target_url: url}),
+    });
+    if (!response.ok) throw Object.assign(new Error('Status publication failed'), {status: response.status});
+  };
+}
+
+async function invalidate(github, context, target, publish) {
+  const {data: pr} = await github.rest.pulls.get({...context.repo, pull_number: target.number});
+  if (supported(pr) && (!target.head || target.head === pr.head.sha)) {
+    await publish(target.merge_sha || pr.head.sha, 'pending', 'Checking module review requirements');
+  }
 }
 
 function classify(files) {
@@ -146,32 +244,24 @@ function samePR(a, b) {
   return b.state === 'open' && !b.draft && a.head.sha === b.head.sha && a.base.ref === b.base.ref;
 }
 
-async function refresh(github, context, core) {
+async function refresh(github, context, core, target, publish) {
   const repo = context.repo;
   if (`${repo.owner}/${repo.repo}` !== 't-head/sailshmem') return;
-  const number = identify(context);
-  if (!number) return;
+  const {number, merge_sha: mergeSha, head} = target;
   const params = {...repo, pull_number: number};
   const {data: pr} = await github.rest.pulls.get(params);
-  if (pr.state !== 'open' || pr.draft ||
-      (pr.base.ref !== 'main' && !pr.base.ref.startsWith('release/'))) return;
-  const run = context.payload.workflow_run;
-  if (run && !run.pull_requests.length &&
-      (run.head_repository?.id !== pr.head.repo?.id || run.head_branch !== pr.head.ref)) return;
+  if (!supported(pr) || (head && head !== pr.head.sha)) return;
 
   const sha = pr.head.sha;
   const author = pr.user.id;
-  const url = `https://github.com/${repo.owner}/${repo.repo}/actions/runs/${context.runId}`;
-  const status = (state, description) => github.rest.repos.createCommitStatus({
-    ...repo, sha, state, context: CHECK, description, target_url: url,
-  });
-  let operation = 'publish the pending review status';
+  const status = (state, description) => publish(mergeSha || sha, state, description);
+  const hold = description => status(mergeSha ? 'failure' : 'pending', description);
+  let operation = 'check for shared head commits';
   try {
-    await status('pending', 'Checking module review requirements');
-    operation = 'check for shared head commits';
+    if (mergeSha && !sameTarget(await queuedTarget(github, repo), target)) return;
     const open = await github.paginate(github.rest.pulls.list, {...repo, state: 'open', per_page: 100});
     if (open.some(other => other.number !== number && other.head.sha === sha)) {
-      await status('pending', 'Use a distinct head commit for each open pull request');
+      await hold('Use a distinct head commit for each open pull request');
       return;
     }
     const eligible = new Map();
@@ -190,6 +280,10 @@ async function refresh(github, context, core) {
     operation = 'read the saved reviewer assignments';
     const state = await readState(github, repo, number);
     if (!state.record || state.record.base !== pr.base.ref) {
+      if (mergeSha) {
+        await hold('Refresh module assignments on the pull request before queueing');
+        return;
+      }
       operation = 'classify changed paths and select reviewers';
       const files = await github.paginate(github.rest.pulls.listFiles, {...params, per_page: 100});
       if (!files.length || files.length !== pr.changed_files ||
@@ -201,7 +295,7 @@ async function refresh(github, context, core) {
       const owner = modules[primary[0]].maintainer;
       const defaults = owner === author ? [] : [owner];
       if (!await user(owner)) {
-        await status('pending', 'The primary module maintainer needs repository Write access');
+        await hold('The primary module maintainer needs repository Write access');
         return;
       }
       const chosen = {};
@@ -215,7 +309,7 @@ async function refresh(github, context, core) {
           }
         }
         if (candidates.length && !chosen[module]) {
-          await status('pending', 'A module reviewer needs repository Write access');
+          await hold('A module reviewer needs repository Write access');
           return;
         }
       }
@@ -250,7 +344,7 @@ async function refresh(github, context, core) {
       const oldReview = decisions.has(id) && decisions.get(id).commit_id !== sha;
       if (!pending.has(id) && (firstRequest || oldReview)) requests.push(login);
     }
-    if (requests.length) {
+    if (requests.length && !mergeSha) {
       operation = 'request reviews';
       if (!samePR(pr, (await github.rest.pulls.get(params)).data)) return;
       await github.rest.pulls.requestReviewers({...params, reviewers: requests});
@@ -259,31 +353,31 @@ async function refresh(github, context, core) {
     const reason = verdict(record, author, eligibleIds, required, decisions, sha);
     await core.summary.addHeading('Module review').addRaw(record.affected.join(', ')).write();
     if (reason) {
-      await status('pending', reason);
+      await hold(reason);
       return;
     }
 
-    // Successful approvals rely on the unchanged signal to forward future dismissals.
+    // At least one unchanged relay must forward future review changes.
     operation = 'verify the review notification workflow';
-    async function readSignal(ref) {
+    async function readSignal(path, ref) {
       try {
-        return await github.rest.repos.getContent({...repo, path: SIGNAL, ref});
+        return (await github.rest.repos.getContent({...repo, path, ref})).data.sha;
       } catch (error) {
         if (error.status !== 404) throw error;
       }
     }
-    const [trusted, proposed] = await Promise.all([
-      readSignal(pr.base.ref),
-      readSignal(sha),
-    ]);
-    if (!trusted) {
-      await status('pending', 'Install the review notification workflow on the target branch');
+    const signals = await Promise.all(SIGNALS.map(path => Promise.all([
+      readSignal(path, pr.base.ref), readSignal(path, sha),
+    ])));
+    if (!signals.some(([trusted]) => trusted)) {
+      await hold('Install the review notification workflows on the target branch');
       return;
     }
-    if (trusted.data.sha !== proposed?.data.sha) {
-      await status('pending', 'Update this branch to include the deployed review signal');
+    if (!signals.some(([trusted, proposed]) => trusted && trusted === proposed)) {
+      await hold('Keep at least one deployed review signal unchanged');
       return;
     }
+    if (mergeSha && !sameTarget(await queuedTarget(github, repo), target)) return;
     if (samePR(pr, (await github.rest.pulls.get(params)).data)) {
       operation = 'publish the successful review status';
       await status('success', 'All required module approvals are current');
@@ -300,4 +394,4 @@ async function refresh(github, context, core) {
   }
 }
 
-module.exports = {refresh, identify, classify, rotations, invitations, latestReviews, verdict};
+module.exports = {refresh, identify, classify, rotations, invitations, latestReviews, verdict, targets, invalidate, publisher};
