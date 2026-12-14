@@ -1,5 +1,6 @@
 'use strict';
 
+const {createHmac, timingSafeEqual} = require('node:crypto');
 const modules = require('../review-modules.json');
 const CHECK = 'PCCL Review Gate';
 const SIGNALS = ['.github/workflows/review-event.yml', '.github/workflows/review-event-backup.yml'];
@@ -198,7 +199,20 @@ function verdict(record, author, eligible, required, decisions, sha) {
   return missing.length ? `Waiting for ${missing.length} current-commit approval(s)` : null;
 }
 
-async function readState(github, repo, number) {
+function authenticate(path, data, key) {
+  return createHmac('sha256', key).update(path).update('\n').update(JSON.stringify(data)).digest('hex');
+}
+
+function signedState(path, record, key) {
+  const {data, signature} = record;
+  if (!/^[0-9a-f]{64}$/.test(signature) ||
+      !timingSafeEqual(Buffer.from(signature, 'hex'), Buffer.from(authenticate(path, data, key), 'hex'))) {
+    throw new Error('Review state authentication failed');
+  }
+  return data;
+}
+
+async function readState(github, repo, number, key) {
   let revision;
   const path = `assignments/${number}.json`;
   try {
@@ -212,7 +226,7 @@ async function readState(github, repo, number) {
     try {
       const {data} = await github.rest.repos.getContent({...repo, ref: revision, path});
       if (data.encoding !== 'base64') throw new Error('Invalid review state');
-      return JSON.parse(Buffer.from(data.content, 'base64').toString());
+      return signedState(path, JSON.parse(Buffer.from(data.content, 'base64').toString()), key);
     } catch (error) {
       if (optional && error.status === 404) return;
       throw error;
@@ -222,10 +236,11 @@ async function readState(github, repo, number) {
   return {path, revision, record, rotation};
 }
 
-async function saveState(github, repo, number, state) {
+async function saveState(github, repo, number, state, key) {
   const {path, revision, record, rotation} = state;
   const tree = [[path, record], ['rotation.json', rotation]].map(([path, data]) => ({
-    path, mode: '100644', type: 'blob', content: JSON.stringify(data, null, 2) + '\n',
+    path, mode: '100644', type: 'blob',
+    content: JSON.stringify({data, signature: authenticate(path, data, key)}, null, 2) + '\n',
   }));
   const base = revision && (await github.rest.git.getCommit({...repo, commit_sha: revision})).data.tree.sha;
   const {data: created} = await github.rest.git.createTree({...repo, tree, ...(base && {base_tree: base})});
@@ -244,7 +259,7 @@ function samePR(a, b) {
   return b.state === 'open' && !b.draft && a.head.sha === b.head.sha && a.base.ref === b.base.ref;
 }
 
-async function refresh(github, context, core, target, publish) {
+async function refresh(github, context, core, target, publish, stateKey) {
   const repo = context.repo;
   if (`${repo.owner}/${repo.repo}` !== 't-head/sailshmem') return;
   const {number, merge_sha: mergeSha, head} = target;
@@ -258,6 +273,10 @@ async function refresh(github, context, core, target, publish) {
   const hold = description => status(mergeSha ? 'failure' : 'pending', description);
   let operation = 'check for shared head commits';
   try {
+    if (!stateKey) {
+      operation = 'load the review state signing key';
+      throw new Error('Review state signing key is required');
+    }
     if (mergeSha && !sameTarget(await queuedTarget(github, repo), target)) return;
     const open = await github.paginate(github.rest.pulls.list, {...repo, state: 'open', per_page: 100});
     if (open.some(other => other.number !== number && other.head.sha === sha)) {
@@ -278,7 +297,7 @@ async function refresh(github, context, core, target, publish) {
     }
 
     operation = 'read the saved reviewer assignments';
-    const state = await readState(github, repo, number);
+    const state = await readState(github, repo, number, stateKey);
     if (!state.record || state.record.base !== pr.base.ref) {
       if (mergeSha) {
         await hold('Refresh module assignments on the pull request before queueing');
@@ -316,7 +335,7 @@ async function refresh(github, context, core, target, publish) {
       state.record = {base: pr.base.ref, affected, defaults: [...new Set(defaults)]};
       state.rotation = {...state.rotation, ...chosen};
       operation = 'save reviewer assignments';
-      await saveState(github, repo, number, state);
+      await saveState(github, repo, number, state, stateKey);
     }
 
     const {record} = state;

@@ -22,8 +22,8 @@ PRs, and scheduled runs recheck repository access every 15 minutes. After an
 access change, a maintainer can send the `review-eligibility-changed` repository
 dispatch event for an immediate refresh.
 
-The workflow stores reviewer choices and rotation on `workflow/review`. Limit
-edits there to the workflow and authorized maintainers. Use a separate head
+The workflow signs reviewer assignments and rotation stored on the
+`workflow/review` branch. Use a separate head
 commit for each open PR. To update a review notification workflow, change one
 relay per PR. The other relay must match the target branch until the change
 has merged.
@@ -35,9 +35,10 @@ for human approval before building. Merge approval is checked independently.
 ## Enabling the gate
 
 Install a dedicated GitHub App on this repository with Commit statuses set to
-Read and write. Configure `REVIEW_GATE_APP_ID` and
-`REVIEW_GATE_APP_PRIVATE_KEY` as an environment variable and secret in
-`review-gate`, with deployments restricted to the `main` branch. The App
+Read and write. Set `REVIEW_GATE_APP_ID` as an environment variable and set
+`REVIEW_GATE_APP_PRIVATE_KEY` and `REVIEW_GATE_STATE_KEY` as secrets in
+`review-gate`. Restrict deployments to `main`. Use a randomly generated
+32-byte key for state signing. The App
 issues the review status and GitHub Actions manages invitations and rotation.
 
 Use an open PR that contains the deployed review relays to verify invitations,

@@ -119,9 +119,10 @@ jobs:
           REVIEW_TARGET: ${{ toJSON(matrix.target) }}
           REVIEW_GATE_TOKEN: ${{ steps.app.outputs.token }}
           REVIEW_GATE_APP_SLUG: ${{ steps.app.outputs.app-slug }}
+          REVIEW_GATE_STATE_KEY: ${{ secrets.REVIEW_GATE_STATE_KEY }}
         with:
           script: |
             const gate = require(process.env.GITHUB_WORKSPACE + '/.github/scripts/review-gate.cjs');
             const target = JSON.parse(process.env.REVIEW_TARGET);
             const publish = gate.publisher(github, context, process.env.REVIEW_GATE_TOKEN, process.env.REVIEW_GATE_APP_SLUG);
-            await gate.refresh(github, context, core, target, publish);
+            await gate.refresh(github, context, core, target, publish, process.env.REVIEW_GATE_STATE_KEY);
