@@ -989,7 +989,6 @@ bool use_graph = false;
 bool use_mmap = false;
 bool use_egm = false;
 bool use_smem = true;
-bool use_bulk = false;
 
 datatype_t datatype = {NVSHMEM_INT, 4, "int"};
 reduce_op_t reduce_op = {NVSHMEM_SUM, "sum"};
@@ -1022,7 +1021,6 @@ static bool parse_bool_arg(const char *option, const char *arg, bool default_val
 void read_args(int argc, char **argv, size_t max_ctas) {
     int c;
     static struct option long_options[] = {{"bidir", no_argument, 0, 0},
-                                           {"use_bulk", no_argument, 0, 0},
                                            {"report_msgrate", no_argument, 0, 0},
                                            {"hggcgraph", no_argument, 0, 0},
                                            {"dir", required_argument, 0, 0},
@@ -1074,7 +1072,6 @@ void read_args(int argc, char **argv, size_t max_ctas) {
                     "--msgrate: report message rate (MMPs)\n"
                     "--dir: <read, write> (whether to run put or get operations) \n"
                     "--issue: <on_stream, host> (applicable in some host pt-to-pt tests) \n"
-                    "--use_bulk: use bulk isa for put/get cases \n"
                     "--mmap (Use mmaped buffer) \n"
                     "--egm (Use EGM memory for mmaped buffer) \n"
                     "--use_smem <0|1> (Enable shared-memory registration in TMA-capable tests) \n"
@@ -1085,8 +1082,6 @@ void read_args(int argc, char **argv, size_t max_ctas) {
             case 0:
                 if (strcmp(long_options[option_index].name, "bidir") == 0) {
                     bidirectional = true;
-                } else if (strcmp(long_options[option_index].name, "use_bulk") == 0) {
-                    use_bulk = true;
                 } else if (strcmp(long_options[option_index].name, "msgrate") == 0) {
                     report_msgrate = true;
                 } else if (strcmp(long_options[option_index].name, "dir") == 0) {
@@ -1201,11 +1196,11 @@ void read_args(int argc, char **argv, size_t max_ctas) {
         "number of ctas: %zu, threads per cta: %zu "
         "stride: %zu, datatype: %s, reduce_op: %s, threadgroup_scope: %s, atomic_op: %s, dir: %s, "
         "report_msgrate: %d, bidirectional: %d, putget_issue: %s, use_graph: %d, use_mmap: %d, "
-        "mem_handle_type: %zu, use_egm: %d, use_smem: %d, use_bulk: %d\n",
+        "mem_handle_type: %zu, use_egm: %d, use_smem: %d\n",
         min_size, max_size, step_factor, iters, warmup_iters, num_blocks, threads_per_block, stride,
         datatype.name.c_str(), reduce_op.name.c_str(), threadgroup_scope.name.c_str(),
         test_amo.name.c_str(), dir.name.c_str(), report_msgrate, bidirectional,
-        putget_issue.name.c_str(), use_graph, use_mmap, mem_handle_type, use_egm, use_smem, use_bulk);
+        putget_issue.name.c_str(), use_graph, use_mmap, mem_handle_type, use_egm, use_smem);
     printf(
         "Note: Above is full list of options, any given test will use only a subset of these "
         "variables.\n");

@@ -315,7 +315,8 @@ __device__ NVSHMEMI_DEVICE_ALWAYS_INLINE void nvshmemi_fcollect_p2p_allpush_thre
     for (int ii = teami->my_pe; ii < teami->size + teami->my_pe; ii++) {
         next_rank = nvshmemi_team_translate_pe_to_team_world_wrap(teami, ii);
         dst_ptr = (T *)nvshmemi_ptr((void *)(dest + dest_offset), next_rank);
-        nvshmemi_memcpy_threadgroup<SCOPE>(dst_ptr, source, nelems * sizeof(T));
+        nvshmemi_memcpy_threadgroup<SCOPE>(dst_ptr, source, nelems * sizeof(T),
+                                           next_rank == nvshmemi_device_state_d.mype, true);
     }
     nvshmemi_barrier_threadgroup<SCOPE>(team);
 }

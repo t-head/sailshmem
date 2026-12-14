@@ -42,7 +42,7 @@ class smem_registration_guard {
  * give_smem registration.  Selected at runtime via --use_smem (default: 1). */
 /* These kernels are launched with 1D grids and blocks.  Keep generic index
  * flattening if that changes. */
-template <SMEMToggle SMEM_MODE, bool USE_BULK>
+template <SMEMToggle SMEM_MODE>
 __global__ void bw_block(double *data_d, volatile unsigned int *counter_d, int len, int pe,
                          int iter, int smem_size, unsigned int logical_blocks) {
     extern __shared__ char nvshmem_smem[];
@@ -55,13 +55,8 @@ __global__ void bw_block(double *data_d, volatile unsigned int *counter_d, int l
 
     peer = !pe;
     for (i = 0; i < iter; i++) {
-        if (USE_BULK) {
-            nvshmemx_double_put_nbi_block_bulk(data_d + (bid * (len / nblocks)),
-                                               data_d + (bid * (len / nblocks)), len / nblocks, peer);
-        } else {
-            nvshmemx_double_put_nbi_block(data_d + (bid * (len / nblocks)),
-                                          data_d + (bid * (len / nblocks)), len / nblocks, peer);
-        }
+        nvshmemx_double_put_nbi_block(data_d + (bid * (len / nblocks)),
+                                      data_d + (bid * (len / nblocks)), len / nblocks, peer);
 
         // synchronizing across blocks
         __syncthreads();
@@ -93,7 +88,7 @@ __global__ void bw_block(double *data_d, volatile unsigned int *counter_d, int l
     __syncthreads();
 }
 
-template <SMEMToggle SMEM_MODE, bool USE_BULK>
+template <SMEMToggle SMEM_MODE>
 __global__ void bw_warp(double *data_d, volatile unsigned int *counter_d, int len, int pe, int iter,
                         int smem_size, unsigned int logical_blocks) {
     extern __shared__ char nvshmem_smem[];
@@ -110,17 +105,10 @@ __global__ void bw_warp(double *data_d, volatile unsigned int *counter_d, int le
 
     peer = !pe;
     for (i = 0; i < iter; i++) {
-        if (USE_BULK) {
-            nvshmemx_double_put_nbi_warp_bulk(
-                data_d + (bid * put_size_per_block + warpid * put_size_per_warp),
-                data_d + (bid * put_size_per_block + warpid * put_size_per_warp), put_size_per_warp,
-                peer);
-        } else {
-            nvshmemx_double_put_nbi_warp(
-                data_d + (bid * put_size_per_block + warpid * put_size_per_warp),
-                data_d + (bid * put_size_per_block + warpid * put_size_per_warp), put_size_per_warp,
-                peer);
-        }
+        nvshmemx_double_put_nbi_warp(
+            data_d + (bid * put_size_per_block + warpid * put_size_per_warp),
+            data_d + (bid * put_size_per_block + warpid * put_size_per_warp), put_size_per_warp,
+            peer);
 
         // synchronizing across blocks
         __syncthreads();
@@ -152,7 +140,7 @@ __global__ void bw_warp(double *data_d, volatile unsigned int *counter_d, int le
     __syncthreads();
 }
 
-template <SMEMToggle SMEM_MODE, bool USE_BULK>
+template <SMEMToggle SMEM_MODE>
 __global__ void bw_thread(double *data_d, volatile unsigned int *counter_d, int len, int pe,
                           int iter, int smem_size, unsigned int logical_blocks) {
     extern __shared__ char nvshmem_smem[];
@@ -168,7 +156,6 @@ __global__ void bw_thread(double *data_d, volatile unsigned int *counter_d, int 
 
     peer = !pe;
     for (i = 0; i < iter; i++) {
-        // Thread-scope API doesn't have bulk variant, so USE_BULK is ignored
         nvshmem_double_put_nbi(data_d + (bid * put_size_per_block + tid * put_size_per_thread),
                                data_d + (bid * put_size_per_block + tid * put_size_per_thread),
                                put_size_per_thread, peer);
@@ -210,24 +197,24 @@ static SMEMToggle parse_smem_enabled() {
     return use_smem ? SMEMToggle::ENABLE : SMEMToggle::DISABLE;
 }
 
-template <SMEMToggle SMEM_MODE, bool USE_BULK>
+template <SMEMToggle SMEM_MODE>
 static bool configure_bw_mode(bw_fn_t *bw_fn, int *smem_size) {
     switch (threadgroup_scope.type) {
         case NVSHMEM_THREAD:
-            *bw_fn = bw_thread<SMEM_MODE, USE_BULK>;
-            DEBUG_PRINT("Using thread-scope put (smem=%d, bulk=%d)\n",
-                        (int)(SMEM_MODE == SMEMToggle::ENABLE), (int)USE_BULK);
+            *bw_fn = bw_thread<SMEM_MODE>;
+            DEBUG_PRINT("Using thread-scope put (smem=%d)\n",
+                        (int)(SMEM_MODE == SMEMToggle::ENABLE));
             break;
         case NVSHMEM_WARP:
-            *bw_fn = bw_warp<SMEM_MODE, USE_BULK>;
-            DEBUG_PRINT("Using warp-scope put (smem=%d, bulk=%d)\n",
-                        (int)(SMEM_MODE == SMEMToggle::ENABLE), (int)USE_BULK);
+            *bw_fn = bw_warp<SMEM_MODE>;
+            DEBUG_PRINT("Using warp-scope put (smem=%d)\n",
+                        (int)(SMEM_MODE == SMEMToggle::ENABLE));
             break;
         case NVSHMEM_BLOCK:
         case NVSHMEM_ALL_SCOPES:
-            *bw_fn = bw_block<SMEM_MODE, USE_BULK>;
-            DEBUG_PRINT("Using block-scope put (smem=%d, bulk=%d)\n",
-                        (int)(SMEM_MODE == SMEMToggle::ENABLE), (int)USE_BULK);
+            *bw_fn = bw_block<SMEM_MODE>;
+            DEBUG_PRINT("Using block-scope put (smem=%d)\n",
+                        (int)(SMEM_MODE == SMEMToggle::ENABLE));
             break;
         default:
             fprintf(stderr, "Invalid threadgroup scope: %s\n", threadgroup_scope.name.c_str());
@@ -238,11 +225,11 @@ static bool configure_bw_mode(bw_fn_t *bw_fn, int *smem_size) {
         /* If smem opt-in: request dynamic smem of size RECOMMENDED so the kernel
          * can call give_smem and the put API can take the TMA path. */
         *smem_size = nvshmemx_ask_smem(NVSHMEMX_SMEM_RECOMMENDED);
-        HGGC_CHECK(hggcFuncSetAttribute(bw_block<SMEM_MODE, USE_BULK>,
+        HGGC_CHECK(hggcFuncSetAttribute(bw_block<SMEM_MODE>,
                                         hggcFuncAttributeMaxDynamicSharedMemorySize, *smem_size));
-        HGGC_CHECK(hggcFuncSetAttribute(bw_warp<SMEM_MODE, USE_BULK>,
+        HGGC_CHECK(hggcFuncSetAttribute(bw_warp<SMEM_MODE>,
                                         hggcFuncAttributeMaxDynamicSharedMemorySize, *smem_size));
-        HGGC_CHECK(hggcFuncSetAttribute(bw_thread<SMEM_MODE, USE_BULK>,
+        HGGC_CHECK(hggcFuncSetAttribute(bw_thread<SMEM_MODE>,
                                         hggcFuncAttributeMaxDynamicSharedMemorySize, *smem_size));
     } else {
         /* If opted out: launch with smem_size=0 and leave extern __shared__ unused. */
@@ -293,18 +280,10 @@ int main(int argc, char *argv[]) {
 
     switch (smem_mode) {
         case SMEMToggle::ENABLE:
-            if (use_bulk) {
-                if (!configure_bw_mode<SMEMToggle::ENABLE, true>(&bw_fn, &smem_size)) goto finalize;
-            } else {
-                if (!configure_bw_mode<SMEMToggle::ENABLE, false>(&bw_fn, &smem_size)) goto finalize;
-            }
+            if (!configure_bw_mode<SMEMToggle::ENABLE>(&bw_fn, &smem_size)) goto finalize;
             break;
         case SMEMToggle::DISABLE:
-            if (use_bulk) {
-                if (!configure_bw_mode<SMEMToggle::DISABLE, true>(&bw_fn, &smem_size)) goto finalize;
-            } else {
-                if (!configure_bw_mode<SMEMToggle::DISABLE, false>(&bw_fn, &smem_size)) goto finalize;
-            }
+            if (!configure_bw_mode<SMEMToggle::DISABLE>(&bw_fn, &smem_size)) goto finalize;
             break;
     }
 

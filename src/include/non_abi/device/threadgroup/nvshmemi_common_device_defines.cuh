@@ -100,7 +100,7 @@ __device__ __forceinline__ int nvshmemi_warp_id_in_threadgroup() {
         case NVSHMEMI_THREADGROUP_WARP:
             return 0;
         case NVSHMEMI_THREADGROUP_WARPGROUP:
-            return (threadIdx.x + threadIdx.y * blockDim.x + threadIdx.z * blockDim.x * blockDim.y) / warpSize;
+            return ((threadIdx.x + threadIdx.y * blockDim.x + threadIdx.z * blockDim.x * blockDim.y) / warpSize) % 4;
         case NVSHMEMI_THREADGROUP_BLOCK:
             return (threadIdx.x + threadIdx.y * blockDim.x + threadIdx.z * blockDim.x * blockDim.y) / warpSize;
         default:

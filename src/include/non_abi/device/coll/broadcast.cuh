@@ -302,7 +302,8 @@ __device__ NVSHMEMI_DEVICE_ALWAYS_INLINE void nvshmemi_bcast_put2all_direct_thre
         for (i = 0; i < teami->size; i++) {
             int pe = nvshmemi_team_translate_pe_to_team_world_wrap(teami, i);
             dst_ptr = (T *)nvshmemi_ptr(dest, pe);
-            nvshmemi_memcpy_threadgroup<SCOPE>(dst_ptr, source, nelems * sizeof(T));
+            nvshmemi_memcpy_threadgroup<SCOPE>(dst_ptr, source, nelems * sizeof(T),
+                                               pe == nvshmemi_device_state_d.mype, true);
         }
     }
 

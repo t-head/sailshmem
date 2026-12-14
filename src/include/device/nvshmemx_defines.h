@@ -177,11 +177,7 @@ NVSHMEMI_DEVICE_PREFIX NVSHMEMI_DEVICE_ALWAYS_INLINE void *nvshmemx_mc_ptr(nvshm
 #define NVSHMEM_TYPE_PUT_THREADGROUP(Name, Type, Group)                                      \
     NVSHMEMI_DEVICE_PREFIX NVSHMEMI_DEVICE_ALWAYS_INLINE void nvshmemx_##Name##_put_##Group( \
         Type *dest, const Type *source, size_t nelems, int pe) {                             \
-        nvshmemi_put<Type, nvshmemi_threadgroup_##Group, false>(dest, source, nelems, pe);   \
-    }                                                                                         \
-    NVSHMEMI_DEVICE_PREFIX NVSHMEMI_DEVICE_ALWAYS_INLINE void nvshmemx_##Name##_put_##Group##_bulk( \
-        Type *dest, const Type *source, size_t nelems, int pe) {                             \
-        nvshmemi_put<Type, nvshmemi_threadgroup_##Group, true>(dest, source, nelems, pe);    \
+        nvshmemi_put<Type, nvshmemi_threadgroup_##Group>(dest, source, nelems, pe);          \
     }
 
 #define DEFINE_NVSHMEM_TYPE_PUT_THREADGROUP(Name, Type) \
@@ -327,11 +323,7 @@ NVSHMEMI_REPT_FOR_SIZES_WITH_SCOPE2(NVSHMEMI_PUTSIZE_SIGNAL_NBI_SCOPE_IMPL, bloc
 #define NVSHMEM_TYPE_GET_THREADGROUP(Name, Type, Group)                                      \
     NVSHMEMI_DEVICE_PREFIX NVSHMEMI_DEVICE_ALWAYS_INLINE void nvshmemx_##Name##_get_##Group( \
         Type *dest, const Type *source, size_t nelems, int pe) {                             \
-        nvshmemi_get<Type, nvshmemi_threadgroup_##Group, false>(dest, source, nelems, pe);   \
-    }                                                                                         \
-    NVSHMEMI_DEVICE_PREFIX NVSHMEMI_DEVICE_ALWAYS_INLINE void nvshmemx_##Name##_get_##Group##_bulk( \
-        Type *dest, const Type *source, size_t nelems, int pe) {                             \
-        nvshmemi_get<Type, nvshmemi_threadgroup_##Group, true>(dest, source, nelems, pe);    \
+        nvshmemi_get<Type, nvshmemi_threadgroup_##Group>(dest, source, nelems, pe);          \
     }
 
 #define DEFINE_NVSHMEM_TYPE_GET(Name, Type)        \
@@ -392,11 +384,7 @@ DEFINE_NVSHMEM_GETMEM_THREADGROUP(block)
 #define NVSHMEM_TYPE_PUT_NBI_THREADGROUP(Name, Type, Group)                                      \
     NVSHMEMI_DEVICE_PREFIX NVSHMEMI_DEVICE_ALWAYS_INLINE void nvshmemx_##Name##_put_nbi_##Group( \
         Type *dest, const Type *source, size_t nelems, int pe) {                                 \
-        nvshmemi_put_nbi<Type, nvshmemi_threadgroup_##Group, false>(dest, source, nelems, pe);   \
-    }                                                                                             \
-    NVSHMEMI_DEVICE_PREFIX NVSHMEMI_DEVICE_ALWAYS_INLINE void nvshmemx_##Name##_put_nbi_##Group##_bulk( \
-        Type *dest, const Type *source, size_t nelems, int pe) {                                 \
-        nvshmemi_put_nbi<Type, nvshmemi_threadgroup_##Group, true>(dest, source, nelems, pe);    \
+        nvshmemi_put_nbi<Type, nvshmemi_threadgroup_##Group>(dest, source, nelems, pe);          \
     }
 
 #define NVSHMEM_TYPE_PUT_NBI_THREADGROUP_WITH_EP(Name, Type, Group)                                        \
@@ -424,11 +412,7 @@ NVSHMEMI_REPT_FOR_STANDARD_RMA_TYPES(DEFINE_NVSHMEM_TYPE_PUT_NBI_THREADGROUP)
 #define NVSHMEM_TYPE_GET_NBI_THREADGROUP(Name, Type, Group)                                      \
     NVSHMEMI_DEVICE_PREFIX NVSHMEMI_DEVICE_ALWAYS_INLINE void nvshmemx_##Name##_get_nbi_##Group( \
         Type *dest, const Type *source, size_t nelems, int pe) {                                 \
-        nvshmemi_get_nbi<Type, nvshmemi_threadgroup_##Group, false>(dest, source, nelems, pe);   \
-    }                                                                                             \
-    NVSHMEMI_DEVICE_PREFIX NVSHMEMI_DEVICE_ALWAYS_INLINE void nvshmemx_##Name##_get_nbi_##Group##_bulk( \
-        Type *dest, const Type *source, size_t nelems, int pe) {                                 \
-        nvshmemi_get_nbi<Type, nvshmemi_threadgroup_##Group, true>(dest, source, nelems, pe);    \
+        nvshmemi_get_nbi<Type, nvshmemi_threadgroup_##Group>(dest, source, nelems, pe);          \
     }
 
 #define DEFINE_NVSHMEM_TYPE_GET_NBI_THREADGROUP(Name, Type) \

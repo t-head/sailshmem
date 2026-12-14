@@ -286,9 +286,80 @@ nvshmemi_mcast_memcpy_threadgroup(T *__restrict__ dst, const T *__restrict__ src
 
 template <threadgroup_t SCOPE>
 __device__ NVSHMEMI_DEVICE_ALWAYS_INLINE void nvshmemi_memcpy_threadgroup(
-    void *__restrict__ dst, const void *__restrict__ src, size_t len) {
-    int myIdx = nvshmemi_thread_id_in_threadgroup<SCOPE>();
+    void *__restrict__ dst, const void *__restrict__ src, size_t len, bool dst_local = true,
+    bool src_local = true) {
     int groupSize = nvshmemi_threadgroup_size<SCOPE>();
+
+    if constexpr (SCOPE != NVSHMEMI_THREADGROUP_THREAD) {
+        const unsigned int gsize = (unsigned int)groupSize;
+        const size_t stride = (size_t)gsize * (RMT_BULK_V4_SIZE / warpSize);
+
+        // Require at least 2 full bulk passes per warp so every participating warp is busy
+        // and enters the pipelined 2x/4x bulk loop without sparse-warp overhead.
+        if (len >= 2 * stride) {
+            bool full_warps;
+            if constexpr (SCOPE == NVSHMEMI_THREADGROUP_WARP) {
+                full_warps = (gsize == (unsigned int)warpSize) && (__activemask() == 0xffffffffu);
+            } else {
+                full_warps = (gsize >= (unsigned int)warpSize) &&
+                             ((gsize & ((unsigned int)warpSize - 1u)) == 0u);
+            }
+
+            // If src and dst are 4B-aligned global pointers and every participating warp is full
+            // (32 lanes), use 512B loads/stores for the bulk copy.
+            if (full_warps && (uintptr_t)dst % 4 == 0 && (uintptr_t)src % 4 == 0 &&
+                __isGlobal(dst) && __isGlobal(src)) {
+                const size_t nbytes = len & ~(size_t)(RMT_BULK_V4_SIZE - 1);
+                uint8_t *__restrict__ dst_p = (uint8_t *)dst;
+                const uint8_t *__restrict__ src_p = (const uint8_t *)src;
+                size_t off = (size_t)nvshmemi_warp_id_in_threadgroup<SCOPE>() * RMT_BULK_V4_SIZE;
+
+                auto bulk_copy = [&](bool d_loc, bool s_loc) __attribute__((always_inline)) {
+                    if (d_loc && !s_loc) {
+                        for (; off + 3 * stride < nbytes; off += 4 * stride) {
+                            uint4 v[4];
+#pragma unroll
+                            for (int i = 0; i < 4; ++i)
+                                v[i] = __ppu_remote_load_bulk_b32x4(src_p + off + i * stride);
+#pragma unroll
+                            for (int i = 0; i < 4; ++i)
+                                __ppu_global_stcg_bulk_b32x4(dst_p + off + i * stride, v[i]);
+                        }
+                    }
+                    for (; off + stride < nbytes; off += 2 * stride) {
+                        uint4 v[2];
+#pragma unroll
+                        for (int i = 0; i < 2; ++i)
+                            v[i] = s_loc ? __ppu_global_ldcg_bulk_b32x4(src_p + off + i * stride)
+                                         : __ppu_remote_load_bulk_b32x4(src_p + off + i * stride);
+#pragma unroll
+                        for (int i = 0; i < 2; ++i)
+                            d_loc ? __ppu_global_stcg_bulk_b32x4(dst_p + off + i * stride, v[i])
+                                  : __ppu_remote_store_bulk_b32x4(dst_p + off + i * stride, v[i]);
+                    }
+                    if (off < nbytes) {
+                        uint4 v = s_loc ? __ppu_global_ldcg_bulk_b32x4(src_p + off)
+                                        : __ppu_remote_load_bulk_b32x4(src_p + off);
+                        d_loc ? __ppu_global_stcg_bulk_b32x4(dst_p + off, v)
+                              : __ppu_remote_store_bulk_b32x4(dst_p + off, v);
+                    }
+                };
+
+                if (dst_local && !src_local)       bulk_copy(true,  false);
+                else if (!dst_local && src_local)  bulk_copy(false, true);
+                else if (dst_local && src_local)   bulk_copy(true,  true);
+                else                               bulk_copy(false, false);
+
+                len -= nbytes;
+                if (0 == len) return;
+
+                dst = (void *)(dst_p + nbytes);
+                src = (const void *)(src_p + nbytes);
+            }
+        }
+    }
+
+    int myIdx = nvshmemi_thread_id_in_threadgroup<SCOPE>();
     /*
      * If src and dst are 16B aligned copy as much as possible using 16B chunks
      */
@@ -382,62 +453,6 @@ __device__ NVSHMEMI_DEVICE_ALWAYS_INLINE void nvshmemi_memcpy_threadgroup(
     const unsigned char *__restrict__ src_c = (const unsigned char *)src;
 
     for (size_t i = myIdx; i < len; i += groupSize) dst_c[i] = src_c[i];
-}
-
-template <threadgroup_t SCOPE, bool DST_LOCAL, bool SRC_LOCAL>
-__device__ NVSHMEMI_DEVICE_ALWAYS_INLINE void nvshmemi_memcpy_threadgroup_bulk(
-    void *__restrict__ dst, const void *__restrict__ src, size_t len) {
-    // For THREAD scope, bulk operations are not applicable - fall back to standard memcpy
-    if constexpr (SCOPE == NVSHMEMI_THREADGROUP_THREAD) {
-        nvshmemi_memcpy_threadgroup<SCOPE>(dst, src, len);
-        return;
-    }
-
-    int myIdx = nvshmemi_thread_id_in_threadgroup<SCOPE>();
-    int groupSize = nvshmemi_threadgroup_size<SCOPE>();
-    int wid = nvshmemi_warp_id_in_threadgroup<SCOPE>();
-    int warpNum = groupSize / warpSize;
-
-    // If src and dst are 4B-aligned and there's at least one full warp of threads,
-    // use 512B loads/stores for the bulk copy.
-    if (len >= RMT_BULK_V4_SIZE && (uintptr_t)dst % 4 == 0 && (uintptr_t)src % 4 == 0) {
-        const size_t nwarps = len / RMT_BULK_V4_SIZE;
-        const size_t nbytes = nwarps * RMT_BULK_V4_SIZE;
-
-        uint8_t *__restrict__ dst_p = (uint8_t *)dst;
-        const uint8_t *__restrict__ src_p = (const uint8_t *)src;
-        size_t i = wid;
-        if constexpr (DST_LOCAL && !SRC_LOCAL) {
-            for (; i + warpNum < nwarps; i += 2 * warpNum) {
-                const size_t first = i * RMT_BULK_V4_SIZE;
-                const size_t second = (i + warpNum) * RMT_BULK_V4_SIZE;
-                uint4 a = __ppu_remote_load_bulk_ncp_b32x4(src_p + first);
-                uint4 b = __ppu_remote_load_bulk_ncp_b32x4(src_p + second);
-                __ppu_global_stwt_bulk_b32x4(dst_p + first, a);
-                __ppu_global_stwt_bulk_b32x4(dst_p + second, b);
-            }
-        }
-        for (; i < nwarps; i += warpNum) {
-            size_t elem_offset = i * RMT_BULK_V4_SIZE;
-            uint4 val;
-            if (SRC_LOCAL)
-                val = __ppu_global_ldcv_bulk_b32x4((const void *)(src_p + elem_offset));
-            else
-                val = __ppu_remote_load_bulk_ncp_b32x4((const void *)(src_p + elem_offset));
-            if (DST_LOCAL)
-                __ppu_global_stwt_bulk_b32x4((void *)(dst_p + elem_offset), val);
-            else
-                __ppu_remote_store_bulk_ncp_b32x4((void *)(dst_p + elem_offset), val);
-        }
-
-        len -= nbytes;
-        if (0 == len) return;
-
-        dst = (void *)(dst_p + nbytes);
-        src = (void *)(src_p + nbytes);
-    }
-
-    nvshmemi_memcpy_threadgroup<SCOPE>(dst, src, len);
 }
 
 /*
@@ -1031,7 +1046,7 @@ nvshmemi_g(const T *source, int pe, nvshmemx_qp_handle_t qp_index = NVSHMEMX_QP_
     }
 }
 
-template <typename T, threadgroup_t SCOPE, bool USE_BULK = false>
+template <typename T, threadgroup_t SCOPE>
 __device__ NVSHMEMI_DEVICE_ALWAYS_INLINE void nvshmemi_get_nbi(
     T *dest, const T *source, size_t nelems, int pe,
     nvshmemx_qp_handle_t qp_index = NVSHMEMX_QP_DEFAULT) {
@@ -1057,15 +1072,8 @@ __device__ NVSHMEMI_DEVICE_ALWAYS_INLINE void nvshmemi_get_nbi(
                     return;
             }
         }
-        if (USE_BULK) {
-            if (nvshmemi_device_state_d.mype == pe) {
-                nvshmemi_memcpy_threadgroup_bulk<SCOPE, 1, 1>((void *)dest, (const void *)source_actual, nbytes);
-            } else {
-                nvshmemi_memcpy_threadgroup_bulk<SCOPE, 1, 0>((void *)dest, (const void *)source_actual, nbytes);
-            }
-        } else {
-            nvshmemi_memcpy_threadgroup<SCOPE>((void *)dest, (const void *)source_actual, nbytes);
-        }
+        nvshmemi_memcpy_threadgroup<SCOPE>((void *)dest, (const void *)source_actual, nbytes, true,
+                                           nvshmemi_device_state_d.mype == pe);
 #if LE_HW_SW_REQUIREMENTS_MET && defined(CFT_HANDLES_ENABLED)
     } else if (nvshmemi_is_le_implemented(pe, nelems * sizeof(T), SCOPE, source, dest)) {
         nvshmemi_handle_get<SCOPE>(source, dest, nelems * sizeof(T), pe, false);
@@ -1077,7 +1085,7 @@ __device__ NVSHMEMI_DEVICE_ALWAYS_INLINE void nvshmemi_get_nbi(
     nvshmemi_threadgroup_sync<SCOPE>();
 }
 
-template <typename T, threadgroup_t SCOPE, bool USE_BULK = false>
+template <typename T, threadgroup_t SCOPE>
 __device__ NVSHMEMI_DEVICE_ALWAYS_INLINE void nvshmemi_get(
     T *dest, const T *source, size_t nelems, int pe,
     nvshmemx_qp_handle_t qp_index = NVSHMEMX_QP_DEFAULT) {
@@ -1107,15 +1115,8 @@ __device__ NVSHMEMI_DEVICE_ALWAYS_INLINE void nvshmemi_get(
                 }
             }
         }
-        if (USE_BULK) {
-            if (nvshmemi_device_state_d.mype == pe) {
-                nvshmemi_memcpy_threadgroup_bulk<SCOPE, 1, 1>((void *)dest, (const void *)source_actual, nbytes);
-            } else {
-                nvshmemi_memcpy_threadgroup_bulk<SCOPE, 1, 0>((void *)dest, (const void *)source_actual, nbytes);
-            }
-        } else {
-            nvshmemi_memcpy_threadgroup<SCOPE>((void *)dest, (const void *)source_actual, nbytes);
-        }
+        nvshmemi_memcpy_threadgroup<SCOPE>((void *)dest, (const void *)source_actual, nbytes, true,
+                                           nvshmemi_device_state_d.mype == pe);
 #if LE_HW_SW_REQUIREMENTS_MET && defined(CFT_HANDLES_ENABLED)
     } else if (nvshmemi_is_le_implemented(pe, nelems * sizeof(T), SCOPE, source, dest)) {
         nvshmemi_handle_get<SCOPE>(source, dest, nelems * sizeof(T), pe, true);
@@ -1141,7 +1142,7 @@ __device__ NVSHMEMI_DEVICE_ALWAYS_INLINE void nvshmemi_p(
     }
 }
 
-template <typename T, threadgroup_t SCOPE, bool USE_BULK = false>
+template <typename T, threadgroup_t SCOPE>
 __device__ NVSHMEMI_DEVICE_ALWAYS_INLINE void nvshmemii_put_nbi(
     T *dest, const T *source, size_t nelems, int pe,
     nvshmemx_qp_handle_t qp_index = NVSHMEMX_QP_DEFAULT) {
@@ -1159,15 +1160,8 @@ __device__ NVSHMEMI_DEVICE_ALWAYS_INLINE void nvshmemii_put_nbi(
                 0) {
             return;
         }
-        if (USE_BULK) {
-            if (nvshmemi_device_state_d.mype == pe) {
-                nvshmemi_memcpy_threadgroup_bulk<SCOPE, 1, 1>((void *)dest_actual, (const void *)source, nbytes);
-            } else {
-                nvshmemi_memcpy_threadgroup_bulk<SCOPE, 0, 1>((void *)dest_actual, (const void *)source, nbytes);
-            }
-        } else {
-            nvshmemi_memcpy_threadgroup<SCOPE>((void *)dest_actual, (const void *)source, nbytes);
-        }
+        nvshmemi_memcpy_threadgroup<SCOPE>((void *)dest_actual, (const void *)source, nbytes,
+                                           nvshmemi_device_state_d.mype == pe, true);
 #if LE_HW_SW_REQUIREMENTS_MET && defined(CFT_HANDLES_ENABLED)
     } else if (nvshmemi_is_le_implemented(pe, nelems * sizeof(T), SCOPE, dest, source)) {
         nvshmemi_handle_put<SCOPE>(source, dest, nelems * sizeof(T), pe, false);
@@ -1178,12 +1172,12 @@ __device__ NVSHMEMI_DEVICE_ALWAYS_INLINE void nvshmemii_put_nbi(
     }
 }
 
-template <typename T, threadgroup_t SCOPE, bool USE_BULK = false>
+template <typename T, threadgroup_t SCOPE>
 __device__ NVSHMEMI_DEVICE_ALWAYS_INLINE void nvshmemi_put_nbi(
     T *dest, const T *source, size_t nelems, int pe,
     nvshmemx_qp_handle_t qp_index = NVSHMEMX_QP_DEFAULT) {
     nvshmemi_threadgroup_sync<SCOPE>();
-    nvshmemii_put_nbi<T, SCOPE, USE_BULK>(dest, source, nelems, pe, qp_index);
+    nvshmemii_put_nbi<T, SCOPE>(dest, source, nelems, pe, qp_index);
     nvshmemi_threadgroup_sync<SCOPE>();
 }
 
@@ -1203,7 +1197,8 @@ __device__ NVSHMEMI_DEVICE_ALWAYS_INLINE void sailshmemi_put_nbi_threadgroup_wit
             nvshmemi_threadgroup_sync<SCOPE>();
             return;
         }
-        nvshmemi_memcpy_threadgroup<SCOPE>((void *)dest_actual, (const void *)source, nbytes);
+        nvshmemi_memcpy_threadgroup<SCOPE>((void *)dest_actual, (const void *)source, nbytes,
+                                           nvshmemi_device_state_d.mype == pe, true);
 #if LE_HW_SW_REQUIREMENTS_MET && defined(CFT_HANDLES_ENABLED)
     } else if (nvshmemi_is_le_implemented(pe, nelems * sizeof(T), SCOPE, dest, source)) {
         nvshmemi_handle_put<SCOPE>(source, dest, nelems * sizeof(T), pe, false);
@@ -1221,7 +1216,7 @@ __device__ NVSHMEMI_DEVICE_ALWAYS_INLINE void sailshmemi_put_nbi_threadgroup_wit
     sailshmemi_put_nbi_threadgroup_with_ep_hint<T, SCOPE>(dest, source, nelems, pe, ep_idx, 0);
 }
 
-template <typename T, threadgroup_t SCOPE, bool USE_BULK = false>
+template <typename T, threadgroup_t SCOPE>
 __device__ NVSHMEMI_DEVICE_ALWAYS_INLINE void nvshmemi_put(
     T *dest, const T *source, size_t nelems, int pe,
     nvshmemx_qp_handle_t qp_index = NVSHMEMX_QP_DEFAULT) {
@@ -1241,15 +1236,8 @@ __device__ NVSHMEMI_DEVICE_ALWAYS_INLINE void nvshmemi_put(
             nvshmemi_threadgroup_sync<SCOPE>();
             return;
         }
-        if (USE_BULK) {
-            if (nvshmemi_device_state_d.mype == pe) {
-                nvshmemi_memcpy_threadgroup_bulk<SCOPE, 1, 1>((void *)dest_actual, (const void *)source, nbytes);
-            } else {
-                nvshmemi_memcpy_threadgroup_bulk<SCOPE, 0, 1>((void *)dest_actual, (const void *)source, nbytes);
-            }
-        } else {
-            nvshmemi_memcpy_threadgroup<SCOPE>((void *)dest_actual, (const void *)source, nbytes);
-        }
+        nvshmemi_memcpy_threadgroup<SCOPE>((void *)dest_actual, (const void *)source, nbytes,
+                                           nvshmemi_device_state_d.mype == pe, true);
 #if LE_HW_SW_REQUIREMENTS_MET && defined(CFT_HANDLES_ENABLED)
     } else if (nvshmemi_is_le_implemented(pe, nelems * sizeof(T), SCOPE, dest, source)) {
         nvshmemi_handle_put<SCOPE>((void *)source, (void *)dest, nelems * sizeof(T), pe, true);
@@ -1353,7 +1341,8 @@ __device__ NVSHMEMI_DEVICE_ALWAYS_INLINE void nvshmemii_put_signal(
             }
             return;
         }
-        nvshmemi_memcpy_threadgroup<SCOPE>((void *)dest_actual, (const void *)source, nbytes);
+        nvshmemi_memcpy_threadgroup<SCOPE>((void *)dest_actual, (const void *)source, nbytes,
+                                           nvshmemi_device_state_d.mype == pe, true);
         nvshmemi_threadgroup_sync<SCOPE>();
         if (!myIdx) {
             __threadfence_system();

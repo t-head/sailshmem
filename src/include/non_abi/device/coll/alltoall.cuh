@@ -139,7 +139,8 @@ __device__ NVSHMEMI_DEVICE_ALWAYS_INLINE void nvshmemi_alltoall_p2p_allpush_thre
         src_offset = nelems * ((my_idx_in_active_set + ii) % PE_size);
         dst_offset = nelems * teami->my_pe;
         dst_ptr = (T *)nvshmemi_ptr((void *)(dest + dst_offset), next_rank);
-        nvshmemi_memcpy_threadgroup<SCOPE>(dst_ptr, source + src_offset, nelems * sizeof(T));
+        nvshmemi_memcpy_threadgroup<SCOPE>(dst_ptr, source + src_offset, nelems * sizeof(T),
+                                           next_rank == nvshmemi_device_state_d.mype, true);
     }
 
     nvshmemi_barrier_threadgroup<SCOPE>(team);
