@@ -1,0 +1,112 @@
+name: Refresh sailSHMEM review gate
+
+on:
+  workflow_run:
+    workflows: [sailSHMEM review activity, sailSHMEM backup review activity, sailSHMEM merge queue activity]
+    types: [completed]
+  push:
+    branches: [main]
+    paths: ['.github/review-modules.json', '.github/scripts/review-gate.cjs']
+  schedule:
+    - cron: '7,22,37,52 * * * *'
+  repository_dispatch:
+    types: [review-eligibility-changed]
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: Pull request number
+        required: true
+        type: number
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  targets:
+    if: github.repository == 't-head/sailshmem' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      targets: ${{ steps.targets.outputs.targets }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
+        id: targets
+        with:
+          script: |
+            const gate = require(process.env.GITHUB_WORKSPACE + '/.github/scripts/review-gate.cjs');
+            core.setOutput('targets', JSON.stringify(await gate.targets(github, context)));
+
+  invalidate:
+    needs: targets
+    if: needs.targets.outputs.targets != '[]' && github.event_name != 'schedule'
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJSON(needs.targets.outputs.targets) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+      statuses: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
+        env:
+          REVIEW_TARGET: ${{ toJSON(matrix.target) }}
+        with:
+          github-token: ${{ github.token }}
+          script: |
+            const gate = require(process.env.GITHUB_WORKSPACE + '/.github/scripts/review-gate.cjs');
+            const target = JSON.parse(process.env.REVIEW_TARGET);
+            const publish = gate.publisher(github, context);
+            await gate.invalidate(github, context, target, publish);
+
+  refresh:
+    needs: [targets, invalidate]
+    if: >-
+      !cancelled() && needs.targets.result == 'success' && needs.targets.outputs.targets != '[]' &&
+      (needs.invalidate.result == 'success' || needs.invalidate.result == 'skipped')
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJSON(needs.targets.outputs.targets) }}
+    concurrency:
+      # Rotation writes share one state branch. Invalidation does not wait for this queue.
+      group: ${{ matrix.target.merge_sha && 'sailshmem-merge-review' || 'sailshmem-review-assignment' }}
+      queue: max
+      cancel-in-progress: false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment:
+      name: review-gate
+      deployment: false
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: read
+      statuses: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
+        env:
+          REVIEW_TARGET: ${{ toJSON(matrix.target) }}
+          REVIEW_GATE_STATE_KEY: ${{ secrets.REVIEW_GATE_STATE_KEY }}
+        with:
+          github-token: ${{ github.token }}
+          script: |
+            const gate = require(process.env.GITHUB_WORKSPACE + '/.github/scripts/review-gate.cjs');
+            const target = JSON.parse(process.env.REVIEW_TARGET);
+            const publish = gate.publisher(github, context);
+            await gate.refresh(github, context, core, target, publish, process.env.REVIEW_GATE_STATE_KEY);

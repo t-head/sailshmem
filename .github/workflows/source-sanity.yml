@@ -6,6 +6,8 @@ on:
   pull_request:
     branches: [main, 'release/**']
     types: [opened, synchronize, reopened, ready_for_review]
+  merge_group:
+    types: [checks_requested]
   push:
     branches: [main, ci/custom-hggcrt13-ubuntu24]
   workflow_dispatch:
@@ -38,18 +40,39 @@ jobs:
           python3 .github/xtest/run_cases.py m890p-ibrc-2n --validate-only
           python3 .github/xtest/run_cases.py oam810e_eic-ibrc-2n --validate-only
 
-  review:
+  author-access:
+    name: Check PR author's repository access
     if: github.repository == 't-head/sailshmem' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      can-write: ${{ steps.access.outputs.can-write }}
+    steps:
+      - uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
+        id: access
+        with:
+          script: |
+            const {data} = await github.rest.repos.getCollaboratorPermissionLevel({
+              ...context.repo,
+              username: context.payload.pull_request.user.login,
+            });
+            core.setOutput('can-write', ['write', 'maintain', 'admin'].includes(data.permission));
+
+  review:
+    needs: author-access
+    if: needs.author-access.result == 'success' && needs.author-access.outputs.can-write == 'false'
     uses: t-head/.github/.github/workflows/human-review.yml@main
     permissions:
       contents: read
       pull-requests: read
 
   build:
-    needs: [prepare, review]
+    needs: [prepare, author-access, review]
     if: >-
       !cancelled() && needs.prepare.result == 'success' && github.repository == 't-head/sailshmem' &&
-      (github.event_name != 'pull_request' || needs.review.result == 'success')
+      (github.event_name != 'pull_request' ||
+       (needs.author-access.result == 'success' &&
+        (needs.author-access.outputs.can-write == 'true' || needs.review.result == 'success')))
     name: Build HGGCRT 13 / Ubuntu 24.04
     runs-on: x86-ubuntu2404-8-32
     timeout-minutes: 300
@@ -86,7 +109,7 @@ jobs:
   hardware:
     name: ${{ matrix.nodes == 2 && format('Two-node {0} op smoke', matrix.transport) || 'Single-node sanity' }} (${{ matrix.platform }})
     needs: build
-    # A skipped PR-only review is expected on push and manual runs.
+    # The build job has already checked PR eligibility.
     if: ${{ !cancelled() && needs.build.result == 'success' }}
     strategy:
       fail-fast: false

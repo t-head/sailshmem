@@ -1,0 +1,15 @@
+name: sailSHMEM merge queue activity
+run-name: "sailSHMEM merge check ${{ github.event.merge_group.head_sha }}"
+
+on:
+  merge_group:
+    types: [checks_requested]
+
+permissions: {}
+
+jobs:
+  notify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - run: echo "Verify current reviews for the merge candidate."
