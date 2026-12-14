@@ -22,6 +22,10 @@ the workflow and authorized maintainers. Use a separate head commit for each
 open PR. The approval check also requires the deployed review notification
 workflow to be present and unchanged on the PR revision.
 
+For PR check-in, authors with Write, Maintain, or Admin access can run CI
+immediately from a branch in this repository. Other same-repository PRs wait
+for human approval before building. Merge approval is checked independently.
+
 After deployment, update an open test PR to include the deployed notification
 workflow. Verify the invitations, current-commit approval, dismissal and
 refresh after a push. Enable the **sailSHMEM module review** ruleset only once
