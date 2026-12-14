@@ -1,0 +1,15 @@
+name: sailSHMEM review activity
+run-name: "sailSHMEM review for PR #${{ github.event.pull_request.number }}"
+
+on:
+  pull_request_review:
+    types: [submitted, edited, dismissed]
+
+permissions: {}
+
+jobs:
+  notify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - run: echo "Refresh the required reviews."

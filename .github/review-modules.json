@@ -1,0 +1,74 @@
+{
+  "build": {
+    "maintainer": 340491409, "reviewers": [333277982, 341341178],
+    "paths": ["^(CMakeLists\\.txt|build[^/]*\\.sh|argparse\\.bash|envsetup\\.sh|NVSHMEM[^/]*\\.cmake)$", "^(cmake_config/|pkg/|\\.github/package/|\\.github/workflows/build-packages\\.yml$)"]
+  },
+  "wrapper": {
+    "maintainer": 340491409, "reviewers": [333277982],
+    "paths": ["(^|/)(nvshmem[-_]wrapper)(/|\\.|$)"]
+  },
+  "examples": {
+    "maintainer": 333277982, "reviewers": [341341178, 340491409],
+    "paths": ["^(examples|perftest)/"]
+  },
+  "init-memory": {
+    "maintainer": 341341178, "reviewers": [333277982, 340491409],
+    "paths": ["^src/host/mem/"]
+  },
+  "init-affinity": {
+    "maintainer": 340404662, "reviewers": [341341178],
+    "paths": ["^src/host/topo/"]
+  },
+  "init-local": {
+    "maintainer": 333277982, "reviewers": [340491409, 341341178],
+    "paths": ["^src/host/transport/p2p/"]
+  },
+  "init-network": {
+    "maintainer": 341341178, "reviewers": [341353320, 262349997],
+    "paths": ["^src/(host/bootstrap/|host/transport/transport\\.cpp$|modules/bootstrap/)"]
+  },
+  "init-device": {
+    "maintainer": 341341178, "reviewers": [333277982, 340491409],
+    "paths": ["^src/(device/init/|host/init/|include/device_host/)"]
+  },
+  "transport-ibrc": {
+    "maintainer": 341341178, "reviewers": [341353320, 333277982, 262349997, 340404662],
+    "paths": ["^src/(modules/transport/ibrc/|host/proxy/)"]
+  },
+  "transport-ibgda": {
+    "maintainer": 341341178, "reviewers": [341353320, 262349997, 333277982],
+    "paths": ["^src/(modules/transport/ibgda/|include/non_abi/device/pt-to-pt/ibgda[^/]*$)"]
+  },
+  "transport-other": {
+    "maintainer": 341341178, "reviewers": [341353320, 262349997],
+    "paths": ["^(externals/|src/modules/transport/(common|gpunetio|ibdevx|libfabric|ucx)/)"]
+  },
+  "runtime-local": {
+    "maintainer": 333277982, "reviewers": [341341178, 340491409],
+    "paths": ["^src/(device/comm/|host/comm/|include/non_abi/device/pt-to-pt/)"]
+  },
+  "python": {
+    "maintainer": 333277982, "reviewers": [340491409],
+    "paths": ["(^|/)(nvshmem4py)(/|\\.|$)", "^build_whl\\.sh$"]
+  },
+  "collectives": {
+    "maintainer": 341341178, "reviewers": [333277982, 340491409],
+    "paths": ["^src/(host/(coll|team)/|host/stream/coll/|include/non_abi/device/(coll|team|wait)/)"]
+  },
+  "checkin": {
+    "maintainer": 333302477, "reviewers": [359605308, 340459893],
+    "paths": ["^(hosttest/|test/|\\.github/(ci/|xtest/|workflows/(source-sanity|sailshmem-fulltest)\\.yml$))"]
+  },
+  "platform": {
+    "maintainer": 341341178, "reviewers": [326374054, 341353320],
+    "paths": ["(^|/)[^/]*[_-]eic([_.-]|$)"]
+  },
+  "workflow": {
+    "maintainer": 341341178, "reviewers": [340491409, 333277982],
+    "paths": ["^CONTRIBUTING\\.md$", "^\\.github/(review-modules\\.json$|review-policy\\.md$|scripts/review-gate\\.cjs$|workflows/review-|ISSUE_TEMPLATE/|pull_request_template\\.md$|WORKFLOWS\\.md$)"]
+  },
+  "other": {
+    "maintainer": 340101345, "reviewers": [341341178],
+    "paths": []
+  }
+}
