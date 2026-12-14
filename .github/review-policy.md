@@ -34,22 +34,25 @@ for human approval before building. Merge approval is checked independently.
 
 ## Enabling the gate
 
-Install a dedicated GitHub App on this repository with Commit statuses set to
-Read and write. Set `REVIEW_GATE_APP_ID` as an environment variable and set
-`REVIEW_GATE_APP_PRIVATE_KEY` and `REVIEW_GATE_STATE_KEY` as secrets in
-`review-gate`. Restrict deployments to `main`. Use a randomly generated
-32-byte key for state signing. The App
-issues the review status and GitHub Actions manages invitations and rotation.
+The trusted workflow on `main` publishes the status using the built-in GitHub
+Actions identity. Keep `statuses: write` scoped to the status-publishing jobs.
+Workflows that run PR code use a read-only token. The required check trusts
+the repository's GitHub Actions integration.
+Set `REVIEW_GATE_STATE_KEY` in the `review-gate` environment as a randomly
+generated 32-byte key for assignment state signing. Restrict the environment
+to `main`.
 
 Use an open PR that contains the deployed review relays to verify invitations,
 current-commit approval, dismissal, and refresh after a push. Verify that the
-status comes from the dedicated App. Pin that App as the expected source for
-**PCCL Review Gate** in the **sailSHMEM module review** ruleset.
+status comes from GitHub Actions and select GitHub Actions as the expected
+source for **PCCL Review Gate** in the **sailSHMEM module review** ruleset.
+
+### Optional merge queue
 
 To enforce fresh approval checks on the merge candidate, configure a squash
 merge queue on `main` with build concurrency and merge group size both set to
 one. The gate checks the queued candidate against the PR's current reviews and
 repository access. Review events also refresh the pending merge candidate.
 Verify that each required organization check reports on merge-group commits,
-along with **sailSHMEM Tests Gate** and the App-issued **PCCL Review Gate**,
+along with **sailSHMEM Tests Gate** and **PCCL Review Gate**,
 before requiring the queue.

@@ -6,6 +6,7 @@ const CHECK = 'PCCL Review Gate';
 const SIGNALS = ['.github/workflows/review-event.yml', '.github/workflows/review-event-backup.yml'];
 const QUEUE_SIGNAL = '.github/workflows/review-queue-event.yml';
 const STATE = 'workflow/review';
+const ACTIONS_BOT_ID = 41898282;
 const WRITE = new Set(['write', 'maintain', 'admin']);
 const VERDICTS = new Set(['APPROVED', 'CHANGES_REQUESTED', 'DISMISSED']);
 
@@ -87,8 +88,7 @@ async function targets(github, context) {
   return withQueueTarget(github, repo, [{number}]);
 }
 
-function publisher(github, context, token, slug) {
-  if (!token || !slug) throw new Error('A dedicated review status App is required');
+function publisher(github, context) {
   const repo = context.repo;
   const url = `https://github.com/${repo.owner}/${repo.repo}/actions/runs/${context.runId}`;
   return async (sha, state, description) => {
@@ -96,24 +96,16 @@ function publisher(github, context, token, slug) {
     const {data: statuses} = await github.rest.repos.listCommitStatusesForRef({
       ...repo, ref: sha, per_page: 100,
     });
-    const last = statuses.find(status => status.context === CHECK && status.creator?.login === `${slug}[bot]`);
+    const last = statuses.find(status => status.context === CHECK && status.creator?.id === ACTIONS_BOT_ID);
     const invalidation = state === 'pending' && description === 'Checking module review requirements';
     if (last?.state === state && last.description === description &&
         (!invalidation || last.target_url === url)) return;
     const pendingRun = Number(last?.target_url?.match(/\/actions\/runs\/(\d+)$/)?.[1]);
     if (state === 'success' && last?.state === 'pending' &&
         last.description === 'Checking module review requirements' && pendingRun > context.runId) return;
-    const response = await fetch(`https://api.github.com/repos/${repo.owner}/${repo.repo}/statuses/${sha}`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${token}`,
-        Accept: 'application/vnd.github+json',
-        'Content-Type': 'application/json',
-        'X-GitHub-Api-Version': '2022-11-28',
-      },
-      body: JSON.stringify({state, description, context: CHECK, target_url: url}),
+    await github.rest.repos.createCommitStatus({
+      ...repo, sha, state, description, context: CHECK, target_url: url,
     });
-    if (!response.ok) throw Object.assign(new Error('Status publication failed'), {status: response.status});
   };
 }
 
