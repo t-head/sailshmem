@@ -84,7 +84,7 @@ function latestReviews(reviews) {
 
 function verdict(record, author, eligible, required, decisions, sha) {
   const authorCredit = eligible.has(author) &&
-    record.affected.some(module => modules[module].maintainer === author);
+    record.affected.some(module => modules[module]?.maintainer === author);
   const maintainers = new Set(Object.values(modules).map(spec => spec.maintainer));
   if (!required.size || required.size + Number(authorCredit) < 2) {
     return 'Invite enough listed reviewers for two-person coverage';
@@ -165,8 +165,10 @@ async function refresh(github, context, core) {
   const status = (state, description) => github.rest.repos.createCommitStatus({
     ...repo, sha, state, context: CHECK, description, target_url: url,
   });
-  await status('pending', 'Checking module review requirements');
+  let operation = 'publish the pending review status';
   try {
+    await status('pending', 'Checking module review requirements');
+    operation = 'check for shared head commits';
     const open = await github.paginate(github.rest.pulls.list, {...repo, state: 'open', per_page: 100});
     if (open.some(other => other.number !== number && other.head.sha === sha)) {
       await status('pending', 'Use a distinct head commit for each open pull request');
@@ -185,8 +187,10 @@ async function refresh(github, context, core) {
       return eligible.get(id);
     }
 
+    operation = 'read the saved reviewer assignments';
     const state = await readState(github, repo, number);
     if (!state.record || state.record.base !== pr.base.ref) {
+      operation = 'classify changed paths and select reviewers';
       const files = await github.paginate(github.rest.pulls.listFiles, {...params, per_page: 100});
       if (!files.length || files.length !== pr.changed_files ||
           !samePR(pr, (await github.rest.pulls.get(params)).data)) {
@@ -217,10 +221,12 @@ async function refresh(github, context, core) {
       }
       state.record = {base: pr.base.ref, affected, defaults: [...new Set(defaults)]};
       state.rotation = {...state.rotation, ...chosen};
+      operation = 'save reviewer assignments';
       await saveState(github, repo, number, state);
     }
 
     const {record} = state;
+    operation = 'read invitations and current reviews';
     const [events, reviews] = await Promise.all([
       github.paginate(github.rest.issues.listEventsForTimeline, {...repo, issue_number: number, per_page: 100}),
       github.paginate(github.rest.pulls.listReviews, {...params, per_page: 100}),
@@ -235,6 +241,7 @@ async function refresh(github, context, core) {
     const pending = new Set(current.requested_reviewers.map(reviewer => reviewer.id));
     const requests = [];
     const eligibleIds = new Set();
+    operation = 'verify reviewer permissions';
     for (const id of required) {
       const login = await user(id);
       if (!login) continue;
@@ -244,6 +251,7 @@ async function refresh(github, context, core) {
       if (!pending.has(id) && (firstRequest || oldReview)) requests.push(login);
     }
     if (requests.length) {
+      operation = 'request reviews';
       if (!samePR(pr, (await github.rest.pulls.get(params)).data)) return;
       await github.rest.pulls.requestReviewers({...params, reviewers: requests});
     }
@@ -256,23 +264,39 @@ async function refresh(github, context, core) {
     }
 
     // Successful approvals rely on the unchanged signal to forward future dismissals.
-    const readSignal = ref => github.rest.repos.getContent({...repo, path: SIGNAL, ref});
-    const [trusted, proposed] = await Promise.all([
-      readSignal(context.sha),
-      readSignal(sha).catch(error => {
+    operation = 'verify the review notification workflow';
+    async function readSignal(ref) {
+      try {
+        return await github.rest.repos.getContent({...repo, path: SIGNAL, ref});
+      } catch (error) {
         if (error.status !== 404) throw error;
-      }),
+      }
+    }
+    const [trusted, proposed] = await Promise.all([
+      readSignal(pr.base.ref),
+      readSignal(sha),
     ]);
+    if (!trusted) {
+      await status('pending', 'Install the review notification workflow on the target branch');
+      return;
+    }
     if (trusted.data.sha !== proposed?.data.sha) {
       await status('pending', 'Update this branch to include the deployed review signal');
       return;
     }
     if (samePR(pr, (await github.rest.pulls.get(params)).data)) {
+      operation = 'publish the successful review status';
       await status('success', 'All required module approvals are current');
     }
-  } catch {
-    await status('error', 'Unable to verify module reviews; retry the workflow');
-    core.setFailed('Unable to verify module reviews. Check workflow permissions and review state.');
+  } catch (error) {
+    const code = Number.isInteger(error.status) ? ` (GitHub HTTP ${error.status})` : '';
+    core.setFailed(`Unable to ${operation}${code}.`);
+    try {
+      await status('error', 'Unable to verify module reviews; see workflow details');
+    } catch (publishError) {
+      const statusCode = Number.isInteger(publishError.status) ? ` (GitHub HTTP ${publishError.status})` : '';
+      core.error(`Unable to publish the error status${statusCode}.`);
+    }
   }
 }
 

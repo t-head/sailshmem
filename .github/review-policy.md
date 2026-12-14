@@ -11,16 +11,17 @@ requests and cancellations in the **Reviewers** sidebar.
 
 **PCCL Review Gate** requires every invited roster member to approve the
 current commit. The minimum coverage is two distinct roster members, including
-a Maintainer. An eligible author who maintains an affected module covers one
-slot. At least one other member must approve. Reviewers who only approved an
-older commit are invited again. For a stalled gate, run **Refresh sailSHMEM
+an invited Maintainer from any module. An eligible author who maintains an
+affected module covers the Maintainer slot. At least one other member must
+approve. Reviewers who only approved an older commit are invited again. For a
+stalled gate, run **Refresh sailSHMEM
 review gate** on `main` with the PR number.
 
 The trusted workflow reads GitHub review events and stores reviewer choices
 and rotation on the separate `workflow/review` branch. Limit edits there to
 the workflow and authorized maintainers. Use a separate head commit for each
-open PR. The approval check also requires the deployed review notification
-workflow to be present and unchanged on the PR revision.
+open PR. The approval check requires the review notification workflow to be
+deployed on the target branch and unchanged on the PR revision.
 
 For PR check-in, authors with Write, Maintain, or Admin access can run CI
 immediately from a branch in this repository. Other same-repository PRs wait
