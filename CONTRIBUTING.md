@@ -201,6 +201,9 @@ By making a contribution to this project, I certify that:
 
 ## Code Review Process
 
+See the [module review policy](.github/review-policy.md) for reviewer assignment,
+current-commit approval, and CI requirements.
+
 After you submit a PR:
 
 1. **Maintainer review**: sailSHMEM engineers will review your code
