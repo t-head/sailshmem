@@ -23,11 +23,14 @@ permissions:
   contents: read
 
 concurrency:
-  # Keep unrelated review events out of the PR's build queue.
+  # A push supersedes old work. Fork approvals queue behind the current run
+  # and recheck its result. Comments and same-repository reviews stay isolated.
   group: >-
-    sailshmem-sanity-${{ github.event_name == 'pull_request_review' && format('review-{0}', github.run_id) ||
+    sailshmem-sanity-${{ github.event_name == 'pull_request_review' &&
+    (github.event.review.state != 'approved' || github.event.pull_request.head.repo.full_name == github.repository ||
+    github.event.review.commit_id != github.event.pull_request.head.sha) && format('ignored-{0}', github.run_id) ||
     inputs.fork_pr && format('fork-{0}', inputs.fork_pr) || github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name != 'pull_request_review' }}
 
 env:
   VALIDATION_IMAGE: download.t-head.cn/docker_release/ppu:sdk2.2.1-hggcrt3-ubuntu24.04-py312-20261123
@@ -43,6 +46,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
+      checks: read
       contents: read
       pull-requests: read
     outputs:
@@ -96,6 +100,16 @@ jobs:
               if (review.state !== 'APPROVED' || review.commit_id !== head) continue;
               if (payload.review && payload.review.id !== review.id) continue;
               if (!await canWrite(review.user.login)) continue;
+              if (payload.review) {
+                const {data} = await github.rest.checks.listForRef({
+                  ...repo, ref: head, check_name: 'sailSHMEM Tests Gate', filter: 'latest',
+                });
+                const gate = data.check_runs.find(run => run.app?.slug === 'github-actions');
+                if (gate?.conclusion === 'success') {
+                  core.info(`CI already passed for PR #${number} at ${head}.`);
+                  return;
+                }
+              }
               const revision = requested ? current.merge_commit_sha : sha;
               if (!revision) throw new Error('No merge commit available');
               const {data: merge} = await github.rest.git.getCommit({...repo, commit_sha: revision});
@@ -110,13 +124,15 @@ jobs:
   prepare:
     name: Validate source-derived cases
     needs: access
-    if: needs.access.outputs.revision != ''
+    if: >-
+      !cancelled() && (needs.access.outputs.revision != '' ||
+      (github.repository != 't-head/sailshmem' && github.event_name != 'pull_request_review'))
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ needs.access.outputs.revision }}
+          ref: ${{ needs.access.outputs.revision || github.sha }}
           persist-credentials: false
       - run: |
           python3 -B -m unittest discover -s .github/xtest -v
@@ -254,9 +270,11 @@ jobs:
     # Skipped jobs can satisfy required checks. Reserve this name for admitted runs.
     name: >-
       ${{ inputs.fork_pr && 'Fork CI validation' ||
-      (needs.access.outputs.mode == 'direct' || needs.access.outputs.mode == 'review') &&
+      (needs.access.result == 'failure' || needs.access.outputs.mode == 'direct' || needs.access.outputs.mode == 'review') &&
       'sailSHMEM Tests Gate' || 'No CI admission' }}
-    if: always() && (needs.access.outputs.mode == 'direct' || needs.access.outputs.mode == 'review')
+    if: >-
+      always() && (inputs.fork_pr || needs.access.result == 'failure' ||
+      needs.access.outputs.mode == 'direct' || needs.access.outputs.mode == 'review')
     needs: [access, prepare, build, hardware]
     runs-on: ubuntu-24.04
     permissions: {}
