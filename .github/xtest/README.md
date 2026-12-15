@@ -44,10 +44,12 @@ Pushes to `main` or the dedicated `ci/custom-hggcrt13-ubuntu24` validation branc
 manual dispatches, and PRs targeting `main` or `release/**` trigger the workflow.
 CSV validation runs on GitHub-hosted Linux. The repository needs
 the `x86-ubuntu2404-8-32` Docker runner, the `k8s-runner-group-cpu-thead`
-orchestrator, and the same `ppu-sched` and NAS mounts as PCCL. Only same-repo
-PRs with the shared human-review gate passed may reach the self-hosted runners.
-For a fork contribution, a maintainer must bring the reviewed revision onto a
-repository branch; skipped hardware is not a successful check.
+orchestrator, and the same `ppu-sched` and NAS mounts as PCCL. See the
+[review policy](../review-policy.md) for the approvals required to build.
+Approving a fork PR triggers CI for the merge containing the approved commit.
+To validate an existing approval manually, run **sailSHMEM source sanity**
+with the `fork_pr` input. This checks the approval again and reports **Fork CI
+validation** on the dispatch ref. The PR's required check comes from a PR event.
 
 Use **sailSHMEM Tests Gate** as the required check. Each hardware result artifact
 contains `junit.xml` and one log per source case ID. A nonzero MPI exit, timeout,

@@ -28,9 +28,12 @@ commit for each open PR. To update a review notification workflow, change one
 relay per PR. The other relay must match the target branch until the change
 has merged.
 
-For PR check-in, authors with Write, Maintain, or Admin access can run CI
-immediately from a branch in this repository. Other same-repository PRs wait
-for human approval before building. Merge approval is checked independently.
+For branches in this repository, CI starts immediately for authors with
+Write, Maintain, or Admin access. Other same-repository PRs wait for human
+approval before building. For a fork PR, a reviewer with Write, Maintain,
+or Admin access must approve the current head commit, even if the author
+has Write access. A new push needs a new approval. One qualifying approval
+starts CI. The module review requirements for merging apply separately.
 
 ## Enabling the gate
 

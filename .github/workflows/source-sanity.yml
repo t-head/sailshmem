@@ -6,30 +6,117 @@ on:
   pull_request:
     branches: [main, 'release/**']
     types: [opened, synchronize, reopened, ready_for_review]
+  pull_request_review:
+    types: [submitted]
   merge_group:
     types: [checks_requested]
   push:
     branches: [main, ci/custom-hggcrt13-ubuntu24]
   workflow_dispatch:
+    inputs:
+      fork_pr:
+        description: Optional fork PR number to validate with its current approval
+        required: false
+        type: string
 
 permissions:
   contents: read
 
 concurrency:
-  group: sailshmem-sanity-${{ github.event.pull_request.number || github.ref }}
+  # Keep unrelated review events out of the PR's build queue.
+  group: >-
+    sailshmem-sanity-${{ github.event_name == 'pull_request_review' && format('review-{0}', github.run_id) ||
+    inputs.fork_pr && format('fork-{0}', inputs.fork_pr) || github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 env:
   VALIDATION_IMAGE: download.t-head.cn/docker_release/ppu:sdk2.2.1-hggcrt3-ubuntu24.04-py312-20261123
 
 jobs:
+  access:
+    name: Check CI authorization
+    if: >-
+      github.repository == 't-head/sailshmem' &&
+      (github.event_name != 'pull_request_review' ||
+       (github.event.review.state == 'approved' && github.event.pull_request.head.repo.full_name != github.repository &&
+        (github.event.pull_request.base.ref == 'main' || startsWith(github.event.pull_request.base.ref, 'release/'))))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      mode: ${{ steps.access.outputs.mode }}
+      revision: ${{ steps.access.outputs.revision }}
+    steps:
+      - uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
+        id: access
+        with:
+          retries: 3
+          script: |
+            const {repo, payload, eventName, sha} = context;
+            const requested = payload.inputs?.fork_pr;
+            const pr = payload.pull_request;
+            function select(mode, revision) {
+              core.setOutput('mode', mode);
+              core.setOutput('revision', revision);
+            }
+            async function canWrite(username) {
+              const {data} = await github.rest.repos.getCollaboratorPermissionLevel({...repo, username});
+              return ['write', 'maintain', 'admin'].includes(data.permission);
+            }
+
+            if (!requested && ['push', 'merge_group', 'workflow_dispatch'].includes(eventName)) {
+              return select('direct', sha);
+            }
+            if (eventName === 'pull_request' && pr.head.repo?.id === payload.repository.id) {
+              return select(await canWrite(pr.user.login) ? 'direct' : 'review', sha);
+            }
+
+            const number = requested ? Number(requested) : pr.number;
+            if (!Number.isSafeInteger(number) || number < 1) throw new Error('Invalid fork PR number');
+            const params = {...repo, pull_number: number};
+            const {data: current} = await github.rest.pulls.get(params);
+            if (current.state !== 'open' || !current.head.repo || current.head.repo.id === payload.repository.id ||
+                (current.base.ref !== 'main' && !current.base.ref.startsWith('release/'))) {
+              throw new Error('Expected an open fork PR targeting main or a release branch');
+            }
+            const head = current.head.sha;
+            if (pr && pr.head.sha !== head) throw new Error('The PR head changed');
+            const reviews = await github.paginate(github.rest.pulls.listReviews, {...params, per_page: 100});
+            // GitHub lists reviews chronologically. Comments do not replace a verdict.
+            const latest = new Map();
+            for (const review of reviews) {
+              if (review.user?.type === 'User' && review.user.id !== current.user.id &&
+                  ['APPROVED', 'CHANGES_REQUESTED', 'DISMISSED'].includes(review.state)) {
+                latest.set(review.user.id, review);
+              }
+            }
+            for (const review of latest.values()) {
+              if (review.state !== 'APPROVED' || review.commit_id !== head) continue;
+              if (payload.review && payload.review.id !== review.id) continue;
+              if (!await canWrite(review.user.login)) continue;
+              const revision = requested ? current.merge_commit_sha : sha;
+              if (!revision) throw new Error('No merge commit available');
+              const {data: merge} = await github.rest.git.getCommit({...repo, commit_sha: revision});
+              if (merge.parents[1]?.sha !== head) throw new Error('Merge does not include the approved head');
+              core.info(`PR #${number}: ${review.user.login} approved ${head}. Testing ${revision}.`);
+              return select('direct', revision);
+            }
+            if (requested) throw new Error('A writer must approve the current fork PR commit');
+            core.notice('Waiting for a writer to approve the current fork PR commit');
+            if (eventName === 'pull_request') select('wait', sha);
+
   prepare:
     name: Validate source-derived cases
+    needs: access
+    if: needs.access.outputs.revision != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ needs.access.outputs.revision }}
           persist-credentials: false
       - run: |
           python3 -B -m unittest discover -s .github/xtest -v
@@ -40,45 +127,27 @@ jobs:
           python3 .github/xtest/run_cases.py m890p-ibrc-2n --validate-only
           python3 .github/xtest/run_cases.py oam810e_eic-ibrc-2n --validate-only
 
-  author-access:
-    name: Check PR author's repository access
-    if: github.repository == 't-head/sailshmem' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    outputs:
-      can-write: ${{ steps.access.outputs.can-write }}
-    steps:
-      - uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
-        id: access
-        with:
-          script: |
-            const {data} = await github.rest.repos.getCollaboratorPermissionLevel({
-              ...context.repo,
-              username: context.payload.pull_request.user.login,
-            });
-            core.setOutput('can-write', ['write', 'maintain', 'admin'].includes(data.permission));
-
   review:
-    needs: author-access
-    if: needs.author-access.result == 'success' && needs.author-access.outputs.can-write == 'false'
+    needs: access
+    if: needs.access.outputs.mode == 'review'
     uses: t-head/.github/.github/workflows/human-review.yml@main
     permissions:
       contents: read
       pull-requests: read
 
   build:
-    needs: [prepare, author-access, review]
+    needs: [prepare, access, review]
     if: >-
-      !cancelled() && needs.prepare.result == 'success' && github.repository == 't-head/sailshmem' &&
-      (github.event_name != 'pull_request' ||
-       (needs.author-access.result == 'success' &&
-        (needs.author-access.outputs.can-write == 'true' || needs.review.result == 'success')))
+      !cancelled() && needs.prepare.result == 'success' && needs.access.result == 'success' &&
+      (needs.access.outputs.mode == 'direct' ||
+       (needs.access.outputs.mode == 'review' && needs.review.result == 'success'))
     name: Build HGGCRT 13 / Ubuntu 24.04
     runs-on: x86-ubuntu2404-8-32
     timeout-minutes: 300
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ needs.access.outputs.revision }}
           persist-credentials: false
       - name: Compile and package the checked-out revision
         id: compile
@@ -108,7 +177,7 @@ jobs:
 
   hardware:
     name: ${{ matrix.nodes == 2 && format('Two-node {0} op smoke', matrix.transport) || 'Single-node sanity' }} (${{ matrix.platform }})
-    needs: build
+    needs: [access, build]
     # The build job has already checked PR eligibility.
     if: ${{ !cancelled() && needs.build.result == 'success' }}
     strategy:
@@ -128,6 +197,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ needs.access.outputs.revision }}
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
@@ -160,7 +230,7 @@ jobs:
           host_volumes: /dev/infiniband:/dev/infiniband
           setup_command: |
             cd /workspace/source
-            source .github/ci/setup-worker.sh '${{ matrix.platform }}' '${{ github.sha }}'
+            source .github/ci/setup-worker.sh '${{ matrix.platform }}' '${{ needs.access.outputs.revision }}'
           command: |
             set -e
             cd /workspace/source
@@ -181,9 +251,13 @@ jobs:
         run: rm -rf -- "$RESULTS"
 
   gate:
-    name: sailSHMEM Tests Gate
-    if: always()
-    needs: [prepare, build, hardware]
+    # Skipped jobs can satisfy required checks. Reserve this name for admitted runs.
+    name: >-
+      ${{ inputs.fork_pr && 'Fork CI validation' ||
+      (needs.access.outputs.mode == 'direct' || needs.access.outputs.mode == 'review') &&
+      'sailSHMEM Tests Gate' || 'No CI admission' }}
+    if: always() && (needs.access.outputs.mode == 'direct' || needs.access.outputs.mode == 'review')
+    needs: [access, prepare, build, hardware]
     runs-on: ubuntu-24.04
     permissions: {}
     steps:
