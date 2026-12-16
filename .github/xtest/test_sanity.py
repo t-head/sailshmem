@@ -42,7 +42,7 @@ class SanityTests(unittest.TestCase):
         self.assertIn('path: ${{ steps.results.outputs.directory }}/results.jsonl', fulltest)
         self.assertNotIn('es_report.py', fulltest)
         self.assertNotIn('  publish:', fulltest)
-        self.assertIn('needs: [prepare, bundle, hardware]', fulltest)
+        self.assertIn('needs: [prepare, bundle, stage-cache, hardware]', fulltest)
 
     def test_checked_in_coverage(self):
         m890p = load_cases('m890p')

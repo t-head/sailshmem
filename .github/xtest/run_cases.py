@@ -185,7 +185,10 @@ def run(cases, binary_dir, interface, output, env, hostfile=None, continue_after
     report.set('failures', str(failures))
     skipped = len(report.findall('.//skipped'))
     report.set('skipped', str(skipped))
-    ET.ElementTree(report).write(output / 'junit.xml', encoding='utf-8', xml_declaration=True)
+    junit = output / 'junit.xml'
+    temporary = output / '.junit.xml.tmp'
+    ET.ElementTree(report).write(temporary, encoding='utf-8', xml_declaration=True)
+    temporary.replace(junit)
     print(f'{len(cases) - failures - skipped}/{len(cases)} passed')
     return int(bool(failures))
 

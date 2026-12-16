@@ -42,6 +42,7 @@ jobs:
     outputs:
       matrix: ${{ steps.select.outputs.matrix }}
       case_count: ${{ steps.select.outputs.case_count }}
+      groups_sha256: ${{ steps.select.outputs.groups_sha256 }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -54,6 +55,9 @@ jobs:
           python3 -B -m unittest discover -s .github/xtest -v
           matrix=$(python3 .github/xtest/fulltest_matrix.py --platform "$PLATFORM" --nodes "$NODES")
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+          groups_sha256=$(python3 .github/xtest/incremental_selection.py --platform "$PLATFORM" --nodes "$NODES" \
+            --source-revision '${{ github.sha }}' --build-artifact-id '${{ inputs.build_artifact_id }}' --output case-groups)
+          echo "groups_sha256=$groups_sha256" >> "$GITHUB_OUTPUT"
           python3 - "$matrix" >> "$GITHUB_OUTPUT" <<'PY'
           import json
           import sys
@@ -117,10 +121,31 @@ jobs:
           test -s sailSHMEM_hggcrt13_ubuntu2404_for_test.tar.gz.sha256
           sha256sum -c sailSHMEM_hggcrt13_ubuntu2404_for_test.tar.gz.sha256
 
+  stage-cache:
+    name: Stage the immutable Case baseline on NAS
+    needs: [prepare, bundle]
+    runs-on: k8s-runner-group-cpu-thead
+    container:
+      image: ghcr.io/actions/actions-runner:latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify and publish the selected Case identities
+        env:
+          PLATFORM: ${{ inputs.platform || 'all' }}
+          NODES: ${{ inputs.nodes || 'all' }}
+        run: |
+          test '${{ github.sha }}' = '${{ needs.bundle.outputs.source_sha }}'
+          python3 .github/xtest/incremental_selection.py --platform "$PLATFORM" --nodes "$NODES" \
+            --source-revision '${{ github.sha }}' --build-artifact-id '${{ inputs.build_artifact_id }}' \
+            --expected-sha256 '${{ needs.prepare.outputs.groups_sha256 }}' --stage-root "$NAS_ROOT/cache/case-groups"
+
   hardware:
     name: Fulltest (${{ matrix.profile }})
-    needs: [prepare, bundle]
-    if: ${{ !cancelled() && needs.bundle.result == 'success' }}
+    needs: [prepare, bundle, stage-cache]
+    if: ${{ !cancelled() && needs.bundle.result == 'success' && needs.stage-cache.result == 'success' }}
     runs-on: k8s-runner-group-cpu-thead
     container:
       image: ghcr.io/actions/actions-runner:latest
@@ -181,7 +206,7 @@ jobs:
   gate:
     name: sailSHMEM Fulltest Gate
     if: always()
-    needs: [prepare, bundle, hardware]
+    needs: [prepare, bundle, stage-cache, hardware]
     runs-on: ubuntu-24.04
     permissions: {}
     steps:
@@ -189,7 +214,8 @@ jobs:
         env:
           PREPARE: ${{ needs.prepare.result }}
           BUNDLE: ${{ needs.bundle.result }}
+          STAGE_CACHE: ${{ needs.stage-cache.result }}
           HARDWARE: ${{ needs.hardware.result }}
         run: |
-          echo "prepare=$PREPARE bundle=$BUNDLE hardware=$HARDWARE"
-          test "$PREPARE:$BUNDLE:$HARDWARE" = success:success:success
+          echo "prepare=$PREPARE bundle=$BUNDLE stage-cache=$STAGE_CACHE hardware=$HARDWARE"
+          test "$PREPARE:$BUNDLE:$STAGE_CACHE:$HARDWARE" = success:success:success:success
