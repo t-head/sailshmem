@@ -40,7 +40,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
-      build_run_id: ${{ steps.origin.outputs.run_id }}
+      run_id: ${{ steps.origin.outputs.run_id }}
       source_sha: ${{ steps.origin.outputs.source_sha }}
     steps:
       - id: origin
@@ -65,6 +65,23 @@ jobs:
                 !['schedule', 'push', 'workflow_dispatch'].includes(run.event) ||
                 !/^[0-9a-f]{40}$/.test(run.head_sha)) {
               throw new Error('Expected a build-packages run from this repository and ref');
+            }
+            const contractPath = '.github/xtest/fulltest-contract.txt';
+            let contractFile;
+            try {
+              const response = await github.rest.repos.getContent({
+                ...context.repo, path: contractPath, ref: run.head_sha,
+              });
+              contractFile = response.data;
+            } catch (error) {
+              throw new Error(`Artifact source lacks required fulltest support: ${error.message}`);
+            }
+            if (contractFile.type !== 'file' || contractFile.encoding !== 'base64') {
+              throw new Error('Artifact source has an invalid fulltest support contract');
+            }
+            const contract = JSON.parse(Buffer.from(contractFile.content, 'base64').toString('utf8'));
+            if (contract.version !== 1) {
+              throw new Error('Artifact source does not support digest validation and incremental publication');
             }
             core.setOutput('run_id', String(runId));
             core.setOutput('source_sha', run.head_sha);

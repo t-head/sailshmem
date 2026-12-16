@@ -79,8 +79,11 @@ class NASPublisher:
 
     def __init__(self, source, destination, uid=None, gid=None):
         self.source = Path(source).resolve()
-        self.destination = Path(destination).resolve()
-        if self.source == self.destination or self.destination.is_symlink() or not self.destination.is_dir():
+        destination = Path(destination)
+        if destination.is_symlink():
+            raise ValueError('invalid NAS publication directory')
+        self.destination = destination.resolve()
+        if self.source == self.destination or not self.destination.is_dir():
             raise ValueError('invalid NAS publication directory')
         if (uid is None) != (gid is None) or uid is not None and (uid < 0 or gid < 0):
             raise ValueError('NAS publication requires a valid uid/gid pair')
@@ -218,17 +221,18 @@ def run(cases, binary_dir, interface, output, env, hostfile=None, continue_after
                 samples = measurements(stream)
             if not error and not any(m['value'] > 0 for m in samples):
                 error = 'no valid benchmark measurement'
+            duration = time.monotonic() - start
             results.write(json.dumps({**base, 'status': 'FAILED' if error else 'PASSED', 'return_code': rc,
                                       'error': error, 'log': log.name,
                                       'stdout': stdout_path.name if split_output else '',
                                       'stderr': stderr_path.name if split_output else '',
-                                      'duration_seconds': time.monotonic() - start,
+                                      'duration_seconds': duration,
                                       'measurements': samples}) + '\n')
             results.flush()
+            item = ET.SubElement(report, 'testcase', classname=f"{case['plan']}.{case['suite']}",
+                                 name=f"{key}: {case['name']}", time=f'{duration:.3f}')
             if publisher is not None:
                 publisher.publish_case(key, split_output)
-            item = ET.SubElement(report, 'testcase', classname=f"{case['plan']}.{case['suite']}",
-                                 name=f"{key}: {case['name']}", time=f'{time.monotonic() - start:.3f}')
             if error:
                 failures += 1
                 ET.SubElement(item, 'failure', message=error).text = f'See {log.name}'

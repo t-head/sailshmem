@@ -6,6 +6,7 @@ import json
 import os
 import shutil
 import tempfile
+import time
 import unittest
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -35,8 +36,15 @@ class SanityTests(unittest.TestCase):
         self.assertNotIn('uses: ./.github/workflows/build-packages.yml', fulltest)
         self.assertIn('artifact-ids: ${{ inputs.build_artifact_id }}', fulltest)
         self.assertIn('needs: [origin, prepare]', fulltest)
+        self.assertIn('run_id: ${{ steps.origin.outputs.run_id }}', fulltest)
+        self.assertEqual(fulltest.count('needs.origin.outputs.run_id'), 2)
         self.assertEqual(fulltest.count('ref: ${{ needs.origin.outputs.source_sha }}'), 3)
         self.assertIn('SOURCE_SHA: ${{ needs.origin.outputs.source_sha }}', fulltest)
+        self.assertIn("path: contractPath, ref: run.head_sha", fulltest)
+        self.assertIn("const contractPath = '.github/xtest/fulltest-contract.txt'", fulltest)
+        self.assertIn('contract.version !== 1', fulltest)
+        contract = json.loads((DATA.parent / 'fulltest-contract.txt').read_text())
+        self.assertEqual(contract, {'version': 1})
         self.assertNotIn("--source-revision '${{ github.sha }}'", fulltest)
         self.assertNotIn("--build-artifact-id '${{ inputs.build_artifact_id }}'", fulltest)
 
@@ -243,6 +251,7 @@ class SanityTests(unittest.TestCase):
             published_counts = []
 
             def publish_case(case_id, split_output):
+                time.sleep(0.05)
                 original(case_id, split_output)
                 rows = [json.loads(line) for line in (nas / 'results.jsonl').read_text().splitlines()]
                 published_counts.append(len(rows))
@@ -258,7 +267,20 @@ class SanityTests(unittest.TestCase):
             self.assertEqual(published_counts, [1, 2])
             self.assertEqual((nas / 'results.jsonl').read_bytes(), (local / 'results.jsonl').read_bytes())
             self.assertEqual((nas / 'junit.xml').read_bytes(), (local / 'junit.xml').read_bytes())
+            records = [json.loads(line) for line in (local / 'results.jsonl').read_text().splitlines()]
+            testcases = ET.parse(local / 'junit.xml').findall('.//testcase')
+            for record, testcase in zip(records, testcases):
+                self.assertAlmostEqual(record['duration_seconds'], float(testcase.get('time')), delta=0.02)
             self.assertFalse([p for p in nas.iterdir() if p.name.startswith('.')])
+
+    def test_nas_publication_rejects_a_symlink_destination(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            local, nas, alias = root / 'local', root / 'nas', root / 'alias'
+            local.mkdir(), nas.mkdir()
+            alias.symlink_to(nas, target_is_directory=True)
+            with self.assertRaisesRegex(ValueError, 'invalid NAS publication directory'):
+                NASPublisher(local, alias)
 
     def test_nas_publication_failure_preserves_the_previous_snapshot(self):
         with tempfile.TemporaryDirectory() as temp:
