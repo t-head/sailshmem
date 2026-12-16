@@ -66,6 +66,11 @@ jobs:
                 !/^[0-9a-f]{40}$/.test(run.head_sha)) {
               throw new Error('Expected a build-packages run from this repository and ref');
             }
+            // Execute only the trusted workflow revision selected by the dispatcher. Binding the
+            // artifact to the same SHA preserves reproducibility without executing a dynamic ref.
+            if (run.head_sha !== context.sha) {
+              throw new Error('Expected an artifact built from the exact fulltest workflow revision');
+            }
             const contractPath = '.github/xtest/fulltest-contract.txt';
             let contractFile;
             try {
@@ -99,7 +104,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ needs.origin.outputs.source_sha }}
+          ref: ${{ github.sha }}
           persist-credentials: false
       - id: select
         env:
@@ -159,7 +164,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ needs.origin.outputs.source_sha }}
+          ref: ${{ github.sha }}
           persist-credentials: false
       - name: Verify and publish the selected Case identities
         env:
@@ -189,7 +194,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ needs.origin.outputs.source_sha }}
+          ref: ${{ github.sha }}
           persist-credentials: false
       - name: Create a fresh run-owned result directory
         id: results
