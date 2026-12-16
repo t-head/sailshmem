@@ -1,0 +1,15 @@
+{
+  "data": {
+    "base": "main",
+    "affected": [
+      "checkin",
+      "workflow"
+    ],
+    "defaults": [
+      333302477,
+      359605308,
+      333277982
+    ]
+  },
+  "signature": "33353a9d755c78573db4fca9a9483c83e7f53aa095bde02427cdda9b0b4a056f"
+}
