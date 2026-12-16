@@ -35,52 +35,14 @@ env:
   NAS_ROOT: /wl_nas/devops/${{ github.run_id }}-${{ github.run_attempt }}
 
 jobs:
-  prepare:
-    name: Validate and select fulltest cases
+  origin:
+    name: Resolve the for_test artifact source
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    outputs:
-      matrix: ${{ steps.select.outputs.matrix }}
-      case_count: ${{ steps.select.outputs.case_count }}
-      groups_sha256: ${{ steps.select.outputs.groups_sha256 }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - id: select
-        env:
-          PLATFORM: ${{ inputs.platform || 'all' }}
-          NODES: ${{ inputs.nodes || 'all' }}
-        run: |
-          python3 -B -m unittest discover -s .github/xtest -v
-          matrix=$(python3 .github/xtest/fulltest_matrix.py --platform "$PLATFORM" --nodes "$NODES")
-          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
-          groups_sha256=$(python3 .github/xtest/incremental_selection.py --platform "$PLATFORM" --nodes "$NODES" \
-            --source-revision '${{ github.sha }}' --build-artifact-id '${{ inputs.build_artifact_id }}' --output case-groups)
-          echo "groups_sha256=$groups_sha256" >> "$GITHUB_OUTPUT"
-          python3 - "$matrix" >> "$GITHUB_OUTPUT" <<'PY'
-          import json
-          import sys
-          selected = json.loads(sys.argv[1])['include']
-          print(f"case_count={sum(row['cases'] for row in selected)}")
-          for row in selected:
-              print(f"::notice::{row['profile']}: {row['cases']} cases, {row['cards']} cards per node", file=sys.stderr)
-          PY
-
-  bundle:
-    name: Verify and download the for_test bundle
-    needs: prepare
-    runs-on: k8s-runner-group-cpu-thead
-    container:
-      image: ghcr.io/actions/actions-runner:latest
-    timeout-minutes: 90
     outputs:
       build_run_id: ${{ steps.origin.outputs.run_id }}
       source_sha: ${{ steps.origin.outputs.source_sha }}
     steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
       - id: origin
         name: Verify the artifact comes from this ref's package build
         uses: actions/github-script@v7
@@ -100,17 +62,66 @@ jobs:
             if (run.path !== '.github/workflows/build-packages.yml' ||
                 run.head_repository?.full_name !== `${context.repo.owner}/${context.repo.repo}` ||
                 run.head_branch !== context.ref.replace(/^refs\/(heads|tags)\//, '') ||
-                !['schedule', 'push', 'workflow_dispatch'].includes(run.event)) {
+                !['schedule', 'push', 'workflow_dispatch'].includes(run.event) ||
+                !/^[0-9a-f]{40}$/.test(run.head_sha)) {
               throw new Error('Expected a build-packages run from this repository and ref');
             }
             core.setOutput('run_id', String(runId));
             core.setOutput('source_sha', run.head_sha);
             core.info(`Using artifact ${artifactId} from ${run.html_url}`);
+
+  prepare:
+    name: Validate and select fulltest cases
+    needs: origin
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      matrix: ${{ steps.select.outputs.matrix }}
+      case_count: ${{ steps.select.outputs.case_count }}
+      groups_sha256: ${{ steps.select.outputs.groups_sha256 }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.origin.outputs.source_sha }}
+          persist-credentials: false
+      - id: select
+        env:
+          PLATFORM: ${{ inputs.platform || 'all' }}
+          NODES: ${{ inputs.nodes || 'all' }}
+          SOURCE_SHA: ${{ needs.origin.outputs.source_sha }}
+          BUILD_ARTIFACT_ID: ${{ inputs.build_artifact_id }}
+        run: |
+          python3 -B -m unittest discover -s .github/xtest -v
+          matrix=$(python3 .github/xtest/fulltest_matrix.py --platform "$PLATFORM" --nodes "$NODES")
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+          groups_sha256=$(python3 .github/xtest/incremental_selection.py --platform "$PLATFORM" --nodes "$NODES" \
+            --source-revision "$SOURCE_SHA" --build-artifact-id "$BUILD_ARTIFACT_ID" --output case-groups)
+          echo "groups_sha256=$groups_sha256" >> "$GITHUB_OUTPUT"
+          python3 - "$matrix" >> "$GITHUB_OUTPUT" <<'PY'
+          import json
+          import sys
+          selected = json.loads(sys.argv[1])['include']
+          print(f"case_count={sum(row['cases'] for row in selected)}")
+          for row in selected:
+              print(f"::notice::{row['profile']}: {row['cases']} cases, {row['cards']} cards per node", file=sys.stderr)
+          PY
+
+  bundle:
+    name: Verify and download the for_test bundle
+    needs: [origin, prepare]
+    runs-on: k8s-runner-group-cpu-thead
+    container:
+      image: ghcr.io/actions/actions-runner:latest
+    timeout-minutes: 90
+    outputs:
+      build_run_id: ${{ needs.origin.outputs.run_id }}
+      source_sha: ${{ needs.origin.outputs.source_sha }}
+    steps:
       - name: Download once and verify the complete bundle
         uses: actions/download-artifact@v4
         with:
           artifact-ids: ${{ inputs.build_artifact_id }}
-          run-id: ${{ steps.origin.outputs.run_id }}
+          run-id: ${{ needs.origin.outputs.run_id }}
           github-token: ${{ github.token }}
           merge-multiple: true
           path: ${{ env.NAS_ROOT }}/for-test
@@ -123,7 +134,7 @@ jobs:
 
   stage-cache:
     name: Stage the immutable Case baseline on NAS
-    needs: [prepare, bundle]
+    needs: [origin, prepare, bundle]
     runs-on: k8s-runner-group-cpu-thead
     container:
       image: ghcr.io/actions/actions-runner:latest
@@ -131,20 +142,24 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ needs.origin.outputs.source_sha }}
           persist-credentials: false
       - name: Verify and publish the selected Case identities
         env:
           PLATFORM: ${{ inputs.platform || 'all' }}
           NODES: ${{ inputs.nodes || 'all' }}
+          SOURCE_SHA: ${{ needs.origin.outputs.source_sha }}
+          BUILD_ARTIFACT_ID: ${{ inputs.build_artifact_id }}
+          EXPECTED_SHA256: ${{ needs.prepare.outputs.groups_sha256 }}
         run: |
-          test '${{ github.sha }}' = '${{ needs.bundle.outputs.source_sha }}'
+          test "$SOURCE_SHA" = '${{ needs.bundle.outputs.source_sha }}'
           python3 .github/xtest/incremental_selection.py --platform "$PLATFORM" --nodes "$NODES" \
-            --source-revision '${{ github.sha }}' --build-artifact-id '${{ inputs.build_artifact_id }}' \
-            --expected-sha256 '${{ needs.prepare.outputs.groups_sha256 }}' --stage-root "$NAS_ROOT/cache/case-groups"
+            --source-revision "$SOURCE_SHA" --build-artifact-id "$BUILD_ARTIFACT_ID" \
+            --expected-sha256 "$EXPECTED_SHA256" --stage-root "$NAS_ROOT/cache/case-groups"
 
   hardware:
     name: Fulltest (${{ matrix.profile }})
-    needs: [prepare, bundle, stage-cache]
+    needs: [origin, prepare, bundle, stage-cache]
     if: ${{ !cancelled() && needs.bundle.result == 'success' && needs.stage-cache.result == 'success' }}
     runs-on: k8s-runner-group-cpu-thead
     container:
@@ -157,6 +172,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ needs.origin.outputs.source_sha }}
           persist-credentials: false
       - name: Create a fresh run-owned result directory
         id: results
@@ -184,7 +200,7 @@ jobs:
           host_volumes: /dev/infiniband:/dev/infiniband
           setup_command: |
             cd /workspace/source
-            source .github/ci/setup-worker.sh '${{ matrix.profile }}' '${{ needs.bundle.outputs.source_sha }}' \
+            source .github/ci/setup-worker.sh '${{ matrix.profile }}' '${{ needs.origin.outputs.source_sha }}' \
               for-test '/mnt${{ env.NAS_ROOT }}/for-test'
           command: |
             set -e
@@ -206,16 +222,17 @@ jobs:
   gate:
     name: sailSHMEM Fulltest Gate
     if: always()
-    needs: [prepare, bundle, stage-cache, hardware]
+    needs: [origin, prepare, bundle, stage-cache, hardware]
     runs-on: ubuntu-24.04
     permissions: {}
     steps:
       - name: Require the selected build and every hardware suite to pass
         env:
+          ORIGIN: ${{ needs.origin.result }}
           PREPARE: ${{ needs.prepare.result }}
           BUNDLE: ${{ needs.bundle.result }}
           STAGE_CACHE: ${{ needs.stage-cache.result }}
           HARDWARE: ${{ needs.hardware.result }}
         run: |
-          echo "prepare=$PREPARE bundle=$BUNDLE stage-cache=$STAGE_CACHE hardware=$HARDWARE"
-          test "$PREPARE:$BUNDLE:$STAGE_CACHE:$HARDWARE" = success:success:success:success
+          echo "origin=$ORIGIN prepare=$PREPARE bundle=$BUNDLE stage-cache=$STAGE_CACHE hardware=$HARDWARE"
+          test "$ORIGIN:$PREPARE:$BUNDLE:$STAGE_CACHE:$HARDWARE" = success:success:success:success:success

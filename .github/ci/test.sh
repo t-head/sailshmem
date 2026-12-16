@@ -13,7 +13,7 @@ if [[ $platform == *-2n ]]; then
     args+=(--hostfile "$CLUSTER_HOSTS_FILE")
 fi
 if [[ ${SAILSHMEM_FULLTEST:-0} == 1 ]]; then
-    args+=(--continue-after-failure --split-output)
+    args+=(--continue-after-failure --split-output --publish-dir "$results" --publish-uid "$3" --publish-gid "$4")
 fi
 logs=$(mktemp -d)
 trap 'rm -rf "$logs"' EXIT
@@ -22,7 +22,9 @@ umask 022
 status=0
 python3 -B .github/xtest/run_cases.py "$platform" --mpi-interface "${OMPI_MCA_oob_tcp_if_include:?}" \
     --output "$logs" "${args[@]}" || status=$?
-# The orchestrator owns the private NAS directory. Copy as that uid/gid, so no
-# world-writable result directory or root-owned leftovers are needed.
-setpriv --reuid="$3" --regid="$4" --clear-groups cp -a -- "$logs"/. "$results/"
+if [[ ${SAILSHMEM_FULLTEST:-0} != 1 ]]; then
+    # The orchestrator owns the private NAS directory. Copy as that uid/gid, so no
+    # world-writable result directory or root-owned leftovers are needed.
+    setpriv --reuid="$3" --regid="$4" --clear-groups cp -a -- "$logs"/. "$results/"
+fi
 exit "$status"

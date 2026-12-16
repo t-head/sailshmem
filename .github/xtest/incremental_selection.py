@@ -76,9 +76,12 @@ def write_selection(directory, selection):
             raise ValueError('existing incremental selection differs')
     else:
         temporary = directory / '.selection.json.tmp'
-        temporary.write_bytes(raw)
-        temporary.chmod(0o644)
-        temporary.replace(destination)
+        try:
+            temporary.write_bytes(raw)
+            temporary.chmod(0o644)
+            temporary.replace(destination)
+        finally:
+            temporary.unlink(missing_ok=True)
     destination.chmod(0o644)
     return digest
 
@@ -109,6 +112,7 @@ def stage_selection(parent, selection):
     finally:
         if staging.exists():
             (staging / 'selection.json').unlink(missing_ok=True)
+            (staging / '.selection.json.tmp').unlink(missing_ok=True)
             staging.rmdir()
     return digest
 
@@ -126,9 +130,10 @@ def main():
     args = parser.parse_args()
     selection = build_selection(args.platform, args.nodes, source_revision=args.source_revision,
                                 build_artifact_id=args.build_artifact_id)
-    digest = stage_selection(args.stage_root, selection) if args.stage_root else write_selection(args.output, selection)
+    digest = selection_sha256(encoded_selection(selection))
     if args.expected_sha256 is not None and digest != args.expected_sha256:
         raise ValueError('Case baseline digest does not match prepare output')
+    stage_selection(args.stage_root, selection) if args.stage_root else write_selection(args.output, selection)
     print(digest)
 
 

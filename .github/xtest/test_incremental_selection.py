@@ -6,8 +6,9 @@ from pathlib import Path
 import stat
 import tempfile
 import unittest
+from unittest.mock import patch
 
-from incremental_selection import (build_selection, encoded_selection, selection_sha256,
+from incremental_selection import (build_selection, encoded_selection, main, selection_sha256,
                                    stage_selection, write_selection)
 
 HEAD = 'f48a56ebdcd32c24f77ac6d59d6d585f0e6f54fc'
@@ -68,6 +69,26 @@ class IncrementalSelectionTests(unittest.TestCase):
                 write_selection(Path(temp), selected)
                 (Path(temp) / 'selection.json').write_text('{}\n')
                 write_selection(Path(temp), selected)
+
+    def test_expected_digest_is_checked_before_publication(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / 'cache' / 'case-groups'
+            argv = ['incremental_selection.py', '--platform', 'm890p', '--nodes', '1',
+                    '--source-revision', HEAD, '--build-artifact-id', '1',
+                    '--expected-sha256', '0' * 64, '--stage-root', str(root)]
+            with patch('sys.argv', argv), self.assertRaises(ValueError):
+                main()
+            self.assertFalse(root.exists())
+
+    def test_write_failure_cleans_the_staging_directory(self):
+        selected = build_selection('m890p', '1', source_revision=HEAD, build_artifact_id='1')
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / 'cache' / 'case-groups'
+            root.mkdir(parents=True)
+            with patch.object(Path, 'write_bytes', side_effect=OSError('injected write failure')):
+                with self.assertRaises(OSError):
+                    stage_selection(root, selected)
+            self.assertEqual(list(root.iterdir()), [])
 
 
 if __name__ == '__main__':
