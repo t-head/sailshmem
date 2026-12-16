@@ -3,7 +3,7 @@
 `build-packages.yml` builds the 14 native OS/HGGCRT combinations from
 `comm_pipelines` master `b0a8fc9c8b0e35e864dcb29c4a1aecae11aefdba`, independently
 of the HGGCRT 13 hardware check-in. `targets.csv` maps each OS to its PCCL
-Docker base image, the OS-specific HPN SDK 2.1.3, and both SAIL 2.2.1-184ee6
+Docker base image, the OS-specific HPN SDK 2.1.3, and both SAIL 2.2.2-eda543
 installers. Installers are checksum-verified on the CPU runner, then mounted
 read-only into the target OS; build and test dependencies are not shipped.
 

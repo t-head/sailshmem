@@ -10,8 +10,10 @@ import math
 import os
 import re
 import shlex
+import shutil
 import signal
 import subprocess
+import tempfile
 import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -72,6 +74,53 @@ def has_measurement(log):
     return any(m['value'] > 0 for m in measurements(log))
 
 
+class NASPublisher:
+    """Atomically publish completed Case evidence before its JSONL row."""
+
+    def __init__(self, source, destination, uid=None, gid=None):
+        self.source = Path(source).resolve()
+        destination = Path(destination)
+        if destination.is_symlink():
+            raise ValueError('invalid NAS publication directory')
+        self.destination = destination.resolve()
+        if self.source == self.destination or not self.destination.is_dir():
+            raise ValueError('invalid NAS publication directory')
+        if (uid is None) != (gid is None) or uid is not None and (uid < 0 or gid < 0):
+            raise ValueError('NAS publication requires a valid uid/gid pair')
+        self.uid, self.gid = uid, gid
+
+    def _publish(self, name):
+        source, destination = self.source / name, self.destination / name
+        descriptor, temporary_name = tempfile.mkstemp(prefix='.' + name + '.', dir=self.destination)
+        temporary = Path(temporary_name)
+        try:
+            with os.fdopen(descriptor, 'wb') as writer, source.open('rb') as reader:
+                shutil.copyfileobj(reader, writer)
+                writer.flush()
+                os.fsync(writer.fileno())
+            temporary.chmod(0o644)
+            if self.uid is not None:
+                os.chown(temporary, self.uid, self.gid)
+            temporary.replace(destination)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+    def publish_case(self, case_id, split_output):
+        names = [case_id + '.log']
+        if split_output:
+            names.extend((case_id + '.out', case_id + '.err'))
+        for name in names:
+            self._publish(name)
+        # The result row becomes visible only after every referenced log exists.
+        self.publish_results()
+
+    def publish_results(self):
+        self._publish('results.jsonl')
+
+    def publish_junit(self):
+        self._publish('junit.xml')
+
+
 def measurements(log):
     result = []
     for line in log:
@@ -107,7 +156,7 @@ def launch(command, env, stream, timeout, error_stream=None):
 
 
 def run(cases, binary_dir, interface, output, env, hostfile=None, continue_after_failure=False,
-        split_output=False):
+        split_output=False, publisher=None):
     if hostfile is not None:
         hosts = [line.split()[0] for line in hostfile.read_text().splitlines() if line.strip()]
         if len(hosts) != 2 or len(set(hosts)) != 2:
@@ -126,6 +175,9 @@ def run(cases, binary_dir, interface, output, env, hostfile=None, continue_after
                 ET.SubElement(item, 'skipped', message='previous distributed case failed')
                 results.write(json.dumps({**base, 'status': 'SKIPPED', 'return_code': None,
                                           'error': 'previous distributed case failed', 'measurements': []}) + '\n')
+                results.flush()
+                if publisher is not None:
+                    publisher.publish_results()
                 continue
             launcher = [interface if a == '{mpi_interface}' else str(hostfile) if a == '{hostfile}' else a
                         for a in shlex.split(case['launcher'])]
@@ -169,15 +221,18 @@ def run(cases, binary_dir, interface, output, env, hostfile=None, continue_after
                 samples = measurements(stream)
             if not error and not any(m['value'] > 0 for m in samples):
                 error = 'no valid benchmark measurement'
+            duration = time.monotonic() - start
             results.write(json.dumps({**base, 'status': 'FAILED' if error else 'PASSED', 'return_code': rc,
                                       'error': error, 'log': log.name,
                                       'stdout': stdout_path.name if split_output else '',
                                       'stderr': stderr_path.name if split_output else '',
-                                      'duration_seconds': time.monotonic() - start,
+                                      'duration_seconds': duration,
                                       'measurements': samples}) + '\n')
             results.flush()
             item = ET.SubElement(report, 'testcase', classname=f"{case['plan']}.{case['suite']}",
-                                 name=f"{key}: {case['name']}", time=f'{time.monotonic() - start:.3f}')
+                                 name=f"{key}: {case['name']}", time=f'{duration:.3f}')
+            if publisher is not None:
+                publisher.publish_case(key, split_output)
             if error:
                 failures += 1
                 ET.SubElement(item, 'failure', message=error).text = f'See {log.name}'
@@ -189,6 +244,8 @@ def run(cases, binary_dir, interface, output, env, hostfile=None, continue_after
     temporary = output / '.junit.xml.tmp'
     ET.ElementTree(report).write(temporary, encoding='utf-8', xml_declaration=True)
     temporary.replace(junit)
+    if publisher is not None:
+        publisher.publish_junit()
     print(f'{len(cases) - failures - skipped}/{len(cases)} passed')
     return int(bool(failures))
 
@@ -203,6 +260,9 @@ if __name__ == '__main__':
     parser.add_argument('--hostfile', type=Path)
     parser.add_argument('--continue-after-failure', action='store_true')
     parser.add_argument('--split-output', action='store_true')
+    parser.add_argument('--publish-dir', type=Path)
+    parser.add_argument('--publish-uid', type=int)
+    parser.add_argument('--publish-gid', type=int)
     args = parser.parse_args()
     cases = load_cases(args.platform)
     if args.validate_only:
@@ -216,5 +276,11 @@ if __name__ == '__main__':
         if not args.hostfile:
             count = max(int(case['ranks_per_node']) for case in cases)
             env['HGGC_VISIBLE_DEVICES'] = allocated_devices(os.getenv('NVIDIA_VISIBLE_DEVICES', ''), count)
+        if args.publish_dir is not None and (args.publish_uid is None or args.publish_gid is None):
+            parser.error('--publish-dir requires --publish-uid and --publish-gid')
+        if args.publish_dir is None and (args.publish_uid is not None or args.publish_gid is not None):
+            parser.error('--publish-uid and --publish-gid require --publish-dir')
+        publisher = (NASPublisher(args.output, args.publish_dir, args.publish_uid, args.publish_gid)
+                     if args.publish_dir is not None else None)
         raise SystemExit(run(cases, args.binary_dir.resolve(), args.mpi_interface, args.output, env, args.hostfile,
-                             args.continue_after_failure, args.split_output))
+                             args.continue_after_failure, args.split_output, publisher))

@@ -6,6 +6,7 @@ import json
 import os
 import shutil
 import tempfile
+import time
 import unittest
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -13,7 +14,7 @@ from unittest.mock import patch
 
 from export_cases import TWO_NODE_IDS, portable
 from fulltest_matrix import matrix
-from run_cases import DATA, PLATFORMS, allocated_devices, has_measurement, load_cases, run
+from run_cases import DATA, PLATFORMS, NASPublisher, allocated_devices, has_measurement, load_cases, run
 
 
 class SanityTests(unittest.TestCase):
@@ -34,7 +35,20 @@ class SanityTests(unittest.TestCase):
         self.assertNotIn('cron:', fulltest)
         self.assertNotIn('uses: ./.github/workflows/build-packages.yml', fulltest)
         self.assertIn('artifact-ids: ${{ inputs.build_artifact_id }}', fulltest)
-        self.assertIn('needs: [prepare, bundle]', fulltest)
+        self.assertIn('needs: [origin, prepare]', fulltest)
+        self.assertIn('run_id: ${{ steps.origin.outputs.run_id }}', fulltest)
+        self.assertEqual(fulltest.count('needs.origin.outputs.run_id'), 2)
+        self.assertIn('run.head_sha !== context.sha', fulltest)
+        self.assertEqual(fulltest.count('ref: ${{ github.sha }}'), 3)
+        self.assertNotIn('ref: ${{ needs.origin.outputs.source_sha }}', fulltest)
+        self.assertIn('SOURCE_SHA: ${{ needs.origin.outputs.source_sha }}', fulltest)
+        self.assertIn("path: contractPath, ref: run.head_sha", fulltest)
+        self.assertIn("const contractPath = '.github/xtest/fulltest-contract.txt'", fulltest)
+        self.assertIn('contract.version !== 1', fulltest)
+        contract = json.loads((DATA.parent / 'fulltest-contract.txt').read_text())
+        self.assertEqual(contract, {'version': 1})
+        self.assertNotIn("--source-revision '${{ github.sha }}'", fulltest)
+        self.assertNotIn("--build-artifact-id '${{ inputs.build_artifact_id }}'", fulltest)
 
     def test_fulltest_github_artifacts_only_results_jsonl(self):
         root = DATA.parents[2]
@@ -42,7 +56,9 @@ class SanityTests(unittest.TestCase):
         self.assertIn('path: ${{ steps.results.outputs.directory }}/results.jsonl', fulltest)
         self.assertNotIn('es_report.py', fulltest)
         self.assertNotIn('  publish:', fulltest)
-        self.assertIn('needs: [prepare, bundle, stage-cache, hardware]', fulltest)
+        self.assertIn('needs: [origin, prepare, bundle, stage-cache, hardware]', fulltest)
+        runner = (root / '.github/ci/test.sh').read_text()
+        self.assertIn('--publish-dir "$results" --publish-uid "$3" --publish-gid "$4"', runner)
 
     def test_checked_in_coverage(self):
         m890p = load_cases('m890p')
@@ -219,6 +235,72 @@ class SanityTests(unittest.TestCase):
             record = json.loads((out / 'results.jsonl').read_text().splitlines()[0])
             self.assertEqual((record['stdout'], record['stderr']), (f'{key}.out', f'{key}.err'))
             self.assertEqual(record['measurements'][0]['value'], 1.5)
+
+    def test_fulltest_publishes_each_case_before_starting_the_next(self):
+        cases = load_cases('m890p')[:2]
+
+        def launch(argv, env, stdout, timeout, stderr):
+            stdout.write('&&&& PERF shmem_atomic_bw___None___size__4___bw 1.5 +GB/sec\n')
+            stderr.write('worker stderr\n')
+            return 0
+
+        with tempfile.TemporaryDirectory() as temp, patch('run_cases.launch', side_effect=launch):
+            root = Path(temp)
+            local, nas = root / 'local', root / 'nas'
+            local.mkdir(), nas.mkdir()
+            publisher = NASPublisher(local, nas, os.getuid(), os.getgid())
+            original = publisher.publish_case
+            published_counts = []
+
+            def publish_case(case_id, split_output):
+                time.sleep(0.05)
+                original(case_id, split_output)
+                rows = [json.loads(line) for line in (nas / 'results.jsonl').read_text().splitlines()]
+                published_counts.append(len(rows))
+                for row in rows:
+                    self.assertTrue((nas / row['log']).is_file())
+                    self.assertTrue((nas / row['stdout']).is_file())
+                    self.assertTrue((nas / row['stderr']).is_file())
+
+            publisher.publish_case = publish_case
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(run(cases, Path('/build/perftest'), 'eth0', local, {},
+                                     split_output=True, publisher=publisher), 0)
+            self.assertEqual(published_counts, [1, 2])
+            self.assertEqual((nas / 'results.jsonl').read_bytes(), (local / 'results.jsonl').read_bytes())
+            self.assertEqual((nas / 'junit.xml').read_bytes(), (local / 'junit.xml').read_bytes())
+            records = [json.loads(line) for line in (local / 'results.jsonl').read_text().splitlines()]
+            testcases = ET.parse(local / 'junit.xml').findall('.//testcase')
+            for record, testcase in zip(records, testcases):
+                self.assertAlmostEqual(record['duration_seconds'], float(testcase.get('time')), delta=0.02)
+            self.assertFalse([p for p in nas.iterdir() if p.name.startswith('.')])
+
+    def test_nas_publication_rejects_a_symlink_destination(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            local, nas, alias = root / 'local', root / 'nas', root / 'alias'
+            local.mkdir(), nas.mkdir()
+            alias.symlink_to(nas, target_is_directory=True)
+            with self.assertRaisesRegex(ValueError, 'invalid NAS publication directory'):
+                NASPublisher(local, alias)
+
+    def test_nas_publication_failure_preserves_the_previous_snapshot(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            local, nas = root / 'local', root / 'nas'
+            local.mkdir(), nas.mkdir()
+            (local / 'results.jsonl').write_text('new snapshot\n')
+            (nas / 'results.jsonl').write_text('previous snapshot\n')
+            publisher = NASPublisher(local, nas)
+
+            def fail_copy(reader, writer):
+                writer.write(b'partial')
+                raise OSError('injected NAS failure')
+
+            with patch('run_cases.shutil.copyfileobj', side_effect=fail_copy), self.assertRaises(OSError):
+                publisher.publish_results()
+            self.assertEqual((nas / 'results.jsonl').read_text(), 'previous snapshot\n')
+            self.assertFalse([p for p in nas.iterdir() if p.name.startswith('.')])
 
     def test_real_subprocess_success_and_timeout(self):
         with tempfile.TemporaryDirectory() as temp:

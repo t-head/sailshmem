@@ -58,7 +58,7 @@ CPP
     python3 -c 'import os,sys; assert sys.version_info.major == 3 and os.path.samefile(sys.executable, "/usr/bin/python3.6"); print(sys.executable, sys.version)'
 fi
 cmake --version; c++ --version; hgcc --version; mpicxx --showme:version
-grep -F '2.2.1-184ee6' /opt/PPU_SDK/release.yaml || grep -F '2.2.1+184ee6' /opt/PPU_SDK/release.yaml
+grep -F '2.2.2-eda543' /opt/PPU_SDK/release.yaml || grep -F '2.2.2+eda543' /opt/PPU_SDK/release.yaml
 cp -a /checkout /tmp/sailshmem
 cd /tmp/sailshmem
 git config --global --add safe.directory "$PWD"

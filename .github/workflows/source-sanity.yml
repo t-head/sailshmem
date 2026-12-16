@@ -33,7 +33,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name != 'pull_request_review' }}
 
 env:
-  VALIDATION_IMAGE: download.t-head.cn/docker_release/ppu:sdk2.2.1-hggcrt3-ubuntu24.04-py312-20261123
+  VALIDATION_IMAGE: download.t-head.cn/docker_release/ppu:sdk2.2.2-hggcrt3-ubuntu24.04-py312-20261210
 
 jobs:
   access:

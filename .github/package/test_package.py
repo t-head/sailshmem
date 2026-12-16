@@ -129,7 +129,7 @@ class NativePackageTests(unittest.TestCase):
         self.assertEqual(sum(r['edition'] == 'test' for r in rows), 1)
         test = next(r for r in rows if r['edition'] == 'test')
         self.assertEqual(test['artifact'], 'sailSHMEM_hggcrt13_ubuntu2404_for_test')
-        self.assertIn('sailSHMEM-ci_test-abcdef1@sail-2.2.1-184ee6', test['extra_info'])
+        self.assertIn('sailSHMEM-ci_test-abcdef1@sail-2.2.2-eda543', test['extra_info'])
         scheduled = upload_metadata('ubuntu2404', '13', event_name='schedule', now=now)
         self.assertEqual(scheduled['upload_stamp'], '202612101900')
 
