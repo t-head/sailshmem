@@ -17,7 +17,7 @@ def matrix(os_filter='all', runtime_filter='all'):
             for version in ('12', '13'):
                 if os_filter not in ('all', os_name) or runtime_filter not in ('all', version):
                     continue
-                sdk = f'ppu_hggcrt{int(version)-10}_{os_name}-2.2.1-184ee6.run'
+                sdk = f'ppu_hggcrt{int(version)-10}_{os_name}-2.2.2-eda543.run'
                 hpn = f'hpnsdk2.1.3-{target["hpn_os"]}-202611121836-x86_64.bin'
                 checksums = [target[f'sdk{version}_sha256'], target['hpn_sha256']]
                 if not all(re.fullmatch('[0-9a-f]{64}', value) for value in checksums):

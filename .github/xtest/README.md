@@ -6,7 +6,7 @@ sailSHMEM's own check-in, not a release/package publishing pipeline.
 
 | Build | Docker coverage | What runs |
 | --- | --- | --- |
-| HGGCRT 13 | PCCL `docker_release/ppu:sdk2.2.1-hggcrt3-ubuntu24.04-py312-20261123` + HPN SDK 2.1.3 | Build once; every worker restores this run's same archive and checks SHA-256 and source revision |
+| HGGCRT 13 | PCCL `docker_release/ppu:sdk2.2.2-hggcrt3-ubuntu24.04-py312-20261210` + HPN SDK 2.1.3 | Build once; every worker restores this run's same archive and checks SHA-256 and source revision |
 
 | Worker (one node) | Allocation | Reviewed cases |
 | --- | ---: | --- |

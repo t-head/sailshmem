@@ -14,7 +14,7 @@ download() {
     local dest="$tmp/inputs/$3"
     bash .github/package/download-file.sh "$1" "$2" "$dest"
 }
-download "https://download.t-head.cn/artifactory/ptgai-generic-release/PPU_SDK/v2.2.1/$SDK_NAME" "$SDK_SHA" sdk.run
+download "https://download.t-head.cn/artifactory/ptgai-generic-release/PPU_SDK/v2.2.2/$SDK_NAME" "$SDK_SHA" sdk.run
 download "https://zone-ci.oss-cn-hangzhou.aliyuncs.com/hpn-sdk/2.1.3/$HPN_NAME" "$HPN_SHA" hpn.bin
 download 'https://github.com/Kitware/CMake/releases/download/v3.28.4/cmake-3.28.4-linux-x86_64.tar.gz' \
     1f74731c80cbba3263c64fca6f6af0fb8dd1d06365425e404f79564773080d11 cmake.tar.gz

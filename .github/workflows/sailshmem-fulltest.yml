@@ -31,7 +31,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  VALIDATION_IMAGE: download.t-head.cn/docker_release/ppu:sdk2.2.1-hggcrt3-ubuntu24.04-py312-20261123
+  VALIDATION_IMAGE: download.t-head.cn/docker_release/ppu:sdk2.2.2-hggcrt3-ubuntu24.04-py312-20261210
   NAS_ROOT: /wl_nas/devops/${{ github.run_id }}-${{ github.run_attempt }}
 
 jobs:
