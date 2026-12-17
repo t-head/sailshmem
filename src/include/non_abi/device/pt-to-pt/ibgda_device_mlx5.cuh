@@ -1289,7 +1289,7 @@ __device__ NVSHMEMI_STATIC NVSHMEMI_DEVICE_ALWAYS_INLINE void mlx5_ibgda_ring_db
     ibgda_store_release(bf_ptr, *((uint64_t *)&ctrl_seg));
 }
 
-__device__ NVSHMEMI_STATIC NVSHMEMI_DEVICE_ALWAYS_INLINE uint64_t
+__device__ NVSHMEMI_STATIC NVSHMEMI_DEVICE_INLINE uint64_t
 mlx5_ibgda_cst(nvshmemi_ibgda_device_qp_t *dci, bool is_dci_shared_among_ctas) {
     assert(likely(dci->qp_type == NVSHMEMI_IBGDA_DEVICE_QP_TYPE_DCI));
 
@@ -1298,7 +1298,8 @@ mlx5_ibgda_cst(nvshmemi_ibgda_device_qp_t *dci, bool is_dci_shared_among_ctas) {
 
     const int num_wqes = 1;
 
-    uint64_t base_wqe_idx = ibgda_reserve_wqe_slots(dci, num_wqes, is_dci_shared_among_ctas);
+    uint64_t base_wqe_idx =
+        ibgda_reserve_wqe_slots<NIC_PROVIDER_MLX5>(dci, num_wqes, is_dci_shared_among_ctas);
 
     void *wqe_ptrs[1];
     wqe_ptrs[0] = mlx5_ibgda_get_wqe_ptr(dci, base_wqe_idx);
@@ -1310,11 +1311,11 @@ mlx5_ibgda_cst(nvshmemi_ibgda_device_qp_t *dci, bool is_dci_shared_among_ctas) {
 
     // Don't update get_head here because this is internal cst
     if (is_dci_shared_among_ctas)
-        ibgda_submit_requests<true>(dci, base_wqe_idx, num_wqes);
+        ibgda_submit_requests<true, NIC_PROVIDER_MLX5>(dci, base_wqe_idx, num_wqes);
     else
-        ibgda_submit_requests<false>(dci, base_wqe_idx, num_wqes);
+        ibgda_submit_requests<false, NIC_PROVIDER_MLX5>(dci, base_wqe_idx, num_wqes);
 
-    return ibgda_quiet(dci);
+    return ibgda_quiet<NIC_PROVIDER_MLX5>(dci);
 }
 
 __device__ NVSHMEMI_STATIC NVSHMEMI_DEVICE_ALWAYS_INLINE uint64_t
@@ -1323,22 +1324,17 @@ mlx5_ibgda_quiet_with_cst(nvshmemi_ibgda_device_qp_t *qp, bool is_qp_shared_amon
     CONSTANT_ADDRESS_SPACE nvshmemi_ibgda_device_state_t *state = ibgda_get_state();
     nvshmemi_ibgda_device_qp_management_t *mvars = &qp->mvars;
 
-    uint64_t get_head;
-    uint64_t ticket;
-    uint64_t get_tail;
+    const bool may_skip_cst = state->may_skip_cst;
+    // We want to read get_head before calling ibgda_quiet.
+    uint64_t get_head = may_skip_cst ? 0 : ibgda_atomic_read(&mvars->tx_wq.get_head);
+    uint64_t ticket = ibgda_quiet<NIC_PROVIDER_MLX5>(qp);
 
-    if (state->may_skip_cst) {
-        ticket = ibgda_quiet(qp);
-    } else {
-        // We want to read get_head before calling ibgda_quiet. Thus, ticket =
-        // ibgda_quiet(qp) cannot be combined.
-        get_head = ibgda_atomic_read(&mvars->tx_wq.get_head);
-        ticket = ibgda_quiet(qp);
-        get_tail = ibgda_atomic_read(&mvars->tx_wq.get_tail);
+    if (!may_skip_cst) {
+        uint64_t get_tail = ibgda_atomic_read(&mvars->tx_wq.get_tail);
 
         // TODO: Change to WAIT + DUMP
         // In that case, we don't have to do quiet first
-        if (get_tail < get_head) {
+        if (unlikely(get_tail < get_head)) {
             if (qp->qp_type == NVSHMEMI_IBGDA_DEVICE_QP_TYPE_DCI) {
                 ticket = mlx5_ibgda_cst(qp, is_qp_shared_among_ctas);
                 ibgda_update_get_tail(qp, ticket);
@@ -2770,7 +2766,7 @@ __device__ NVSHMEMI_DEVICE_ALWAYS_INLINE void mlx5_nvshmemi_ibgda_fence() {
     if (index_in_scope < scope_size) {
         for (uint32_t i = index_in_scope; i < ndcis; i += scope_size) {
             qp = &state->globalmem.dcis[i];
-            ibgda_quiet(qp);
+            ibgda_quiet<NIC_PROVIDER_MLX5>(qp);
         }
 
         for (uint32_t i = index_in_scope; i < nrcs; i += scope_size) {
@@ -2778,7 +2774,7 @@ __device__ NVSHMEMI_DEVICE_ALWAYS_INLINE void mlx5_nvshmemi_ibgda_fence() {
             if (i % nvshmemi_device_state_d.npes == nvshmemi_device_state_d.mype)
                 continue;
             qp = &state->globalmem.rcs[i];
-            ibgda_quiet(qp);
+            ibgda_quiet<NIC_PROVIDER_MLX5>(qp);
         }
     }
 
