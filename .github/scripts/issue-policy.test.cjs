@@ -127,21 +127,30 @@ test('triage assigns once, marks a bad title and clears the warning after an edi
   assert.deepEqual(calls, ['maintainer', 'fallback']);
 });
 
-test('a title edit refreshes the linked PR and leaves unrelated PRs alone', async () => {
+test('issue events select linked PRs conservatively when links or heads change', async () => {
   const {targets} = require('./review-gate.cjs');
-  const pulls = [1, 2].map(number => ({
+  const pulls = [1, 2, 3].map(number => ({
     number, state: 'open', base: {ref: 'main'}, head: {sha}, body: 'Refs #' + number,
   }));
+  let changedHead = false;
   const github = {
     rest: {pulls: {list() {}}},
     async paginate() { return pulls; },
-    async graphql(query) {
+    async graphql(query, {number}) {
       if (query.includes('mergeQueue')) return {repository: {mergeQueue: null}};
       const closingIssuesReferences = {nodes: [], pageInfo: {hasNextPage: false}};
-      return {repository: {pullRequest: {headRefOid: sha, closingIssuesReferences}}};
+      const headRefOid = changedHead && number === 1 ? 'b'.repeat(40) : sha;
+      return {repository: {pullRequest: {headRefOid, closingIssuesReferences}}};
     },
   };
   const payload = {repository: {full_name: 't-head/sailshmem'}, action: 'edited',
     issue: {number: 2}, changes: {title: {from: 'Old title'}}};
-  assert.deepEqual(await targets(github, {repo, eventName: 'issues', payload}), [{number: 2}]);
+  const select = () => targets(github, {repo, eventName: 'issues', payload});
+  assert.deepEqual(await select(), [{number: 2}]);
+  changedHead = true;
+  assert.deepEqual(await select(), [{number: 1}, {number: 2}]);
+  changedHead = false;
+  payload.action = 'closed';
+  pulls[1].body = ''; // A sidebar-only link was removed when the issue closed.
+  assert.deepEqual(await select(), [{number: 1}, {number: 2}, {number: 3}]);
 });

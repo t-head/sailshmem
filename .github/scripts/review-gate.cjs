@@ -73,10 +73,16 @@ async function targets(github, context) {
     const open = await github.paginate(github.rest.pulls.list, {...repo, state: 'open', per_page: 100});
     const selected = [];
     for (const pr of open.filter(supported)) {
-      // Deleted or transferred issues can disappear from the sidebar before this event arrives.
-      if (eventName === 'issues' && !['deleted', 'transferred'].includes(payload.action)) {
+      // Closing, deleting or transferring an issue may remove its sidebar link.
+      // Refresh all open PRs in those cases, even if the link has disappeared.
+      if (eventName === 'issues' && ['opened', 'edited', 'reopened'].includes(payload.action)) {
         const id = policy.key(payload.repository.full_name, payload.issue.number);
-        if (!(await policy.links(github, repo, pr)).has(id)) continue;
+        try {
+          if (!(await policy.links(github, repo, pr)).has(id)) continue;
+        } catch {
+          // Invalidate this PR and retry with its latest head in refresh().
+          // A concurrent push must not prevent other PRs from being checked.
+        }
       }
       selected.push({number: pr.number});
     }
