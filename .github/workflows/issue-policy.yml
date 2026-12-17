@@ -1,0 +1,51 @@
+# Copyright (c) 2026 T-Head (Shanghai) Semiconductor Co., Ltd. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+name: sailSHMEM issue policy
+
+on:
+  issues:
+    types: [opened, edited, reopened, unassigned]
+  pull_request:
+    paths:
+      - '.github/ISSUE_TEMPLATE/**'
+      - '.github/scripts/issue-policy*.cjs'
+      - '.github/scripts/review-gate.cjs'
+      - '.github/review-modules.json'
+      - '.github/workflows/issue-policy.yml'
+      - '.github/workflows/review-gate.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  triage:
+    if: github.repository == 't-head/sailshmem' && github.event_name == 'issues'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    concurrency:
+      group: issue-triage-${{ github.event.issue.number }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
+        with:
+          script: |
+            const policy = require(process.env.GITHUB_WORKSPACE + '/.github/scripts/issue-policy.cjs');
+            await policy.triage(github, context, core);
+
+  test:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - run: node --test .github/scripts/issue-policy.test.cjs

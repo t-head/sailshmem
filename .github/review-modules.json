@@ -65,7 +65,7 @@
   },
   "workflow": {
     "maintainer": 341341178, "reviewers": [340491409, 333277982],
-    "paths": ["^CONTRIBUTING\\.md$", "^\\.github/(review-modules\\.json$|review-policy\\.md$|scripts/review-gate\\.cjs$|workflows/review-|ISSUE_TEMPLATE/|pull_request_template\\.md$|WORKFLOWS\\.md$)"]
+    "paths": ["^CONTRIBUTING\\.md$", "^\\.github/(review-modules\\.json$|review-policy\\.md$|scripts/(review-gate|issue-policy(\\.test)?)\\.cjs$|workflows/(review-|issue-policy\\.yml$)|ISSUE_TEMPLATE/|pull_request_template\\.md$|WORKFLOWS\\.md$)"]
   },
   "other": {
     "maintainer": 340101345, "reviewers": [341341178],

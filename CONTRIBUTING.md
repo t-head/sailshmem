@@ -14,6 +14,12 @@ To help ensure your contribution can be accepted smoothly:
 
 Choose the [issue form](.github/ISSUE_TEMPLATE/) that fits your report. Use the bug report form for performance regressions. Give the issue a title that identifies the affected operation and the symptom or goal.
 
+Start the title with `[Bug]:`, `[Feature]:`, `[Task]:` or `[Question]:`, followed by a space and a short summary. For example, `[Bug]: The build fails with a custom install path`. This applies to issues created through the web, CLI and API. The issue workflow marks an invalid title with `needs-title` and removes the label when you correct it.
+
+If you know the affected area, enter one [module key](.github/review-modules.json) or a repository-relative file path in **Affected module or path**. For example, `build` and `CMakeLists.txt` both select the build maintainer. The workflow preserves existing assignees. It assigns an unclaimed issue to the matching maintainer, or to `snowdrift-zw` if the area is missing or ambiguous or the maintainer is unavailable.
+
+### What to include
+
 - **Bug report.** Describe what you expected, what happened, and the smallest example or command that shows the problem. Include the sailSHMEM release or commit, SDK version, and the first relevant error. For a communication failure, include the transport, node count, and number of processing elements (PEs) per node. If the failure is intermittent, say how often it occurs.
 - **Performance regression.** Include the benchmark command, operation, and message sizes. Identify the baseline and affected versions or configurations. Give both sets of measurements with units and note any differences in the setup.
 - **Feature request.** Describe the use case, what limits you today, and what result would meet your needs. For substantial proposals, see [New Features](#new-features).
@@ -139,6 +145,7 @@ Use a title that summarizes the change. A prefix such as `fix:`, `feat:`, or `do
 
 - **Summary and impact.** Explain the problem, how the change addresses it, and what users will observe. For a breaking change, describe how callers should adapt.
 - **Related issues.** Link at least one open issue in the PR description, outside the template comments. Use `Refs #123` for related or partial work and `Closes #123` when merging the PR should close the issue. Replace `123` with the actual issue number.
+- **Issue titles.** Every linked open issue must follow the [title format](#opening-an-issue). The required review gate checks the PR description and the Development sidebar. Correct the title or update the link if the check is blocked.
 - **Validation.** List the commands you ran and their results. For communication tests, include the transport and PE layout you exercised. Mention relevant configurations you could not test.
 - **Performance.** For a performance claim, include before-and-after results with units, measured with the same benchmark command, message sizes, and PE layout.
 

@@ -5,6 +5,15 @@ type: Bug
 body:
   - type: markdown
     attributes:
+      value: 'Keep the `[Bug]: ` prefix and add a short summary to the title.'
+  - type: input
+    id: area
+    attributes:
+      label: Affected module or path
+      description: Enter one [module key](https://github.com/t-head/sailshmem/blob/main/.github/review-modules.json) or a repository-relative file path to help assign this issue. Leave blank if unsure.
+      placeholder: e.g. build or CMakeLists.txt
+  - type: markdown
+    attributes:
       value: |
         Describe the unexpected behavior and provide steps to reproduce it.
         Issues and attachments are public. Remove credentials and sensitive hostnames, addresses, and paths from diagnostics before sharing them.

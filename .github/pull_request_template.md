@@ -7,6 +7,7 @@
 ## Related Issues
 
 <!-- Link at least one open issue in the PR description.
+Every linked open issue needs a [Bug]:, [Feature]:, [Task]: or [Question]: prefix followed by a space and a summary.
 Use Refs #123 for a related issue, or Closes #123 when this PR resolves it and should close it on merge.
 Replace the example with a real issue reference outside this comment; references inside comments do not count.
 Use an issue reference even when linking another pull request. -->
