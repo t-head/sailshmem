@@ -1,5 +1,6 @@
 /*
  *  Copyright (c) 2020, NVIDIA CORPORATION.
+ *  SPDX-FileCopyrightText: Modifications Copyright (c) 2026 T-Head (Shanghai) Semiconductor Co., Ltd. All rights reserved.
  *
  *  Licensed under the Apache License, Version 2.0 (the "License");
  *  you may not use this file except in compliance with the License.
@@ -1472,7 +1473,7 @@ HGTX3_INLINE_IF_REQUESTED namespace HGTX3_VERSION_NAMESPACE {
      */
     class payload {
        public:
-        using value_type = typename hgtxEventAttributes_v2::payload_t;
+        using value_type = decltype(hgtxEventAttributes_v2::payload);
 
         /**
          * @brief Construct a `payload` from a signed, 8 byte integer.
