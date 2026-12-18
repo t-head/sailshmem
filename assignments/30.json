@@ -1,0 +1,13 @@
+{
+  "data": {
+    "base": "release/v2.3.0",
+    "affected": [
+      "other"
+    ],
+    "defaults": [
+      340101345,
+      341341178
+    ]
+  },
+  "signature": "417f8e7a2be6e2a5bfe6b05fb60ee9b99caee6d0de6da5b6bab03c159a2c6ebc"
+}
