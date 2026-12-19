@@ -1,0 +1,15 @@
+{
+  "data": {
+    "base": "release/v2.3.0",
+    "affected": [
+      "checkin",
+      "build",
+      "platform"
+    ],
+    "defaults": [
+      359605308,
+      333277982
+    ]
+  },
+  "signature": "9441d59b70665ff8c98543e2a3406677d79cecf027f74f0a298e1e6d8eb2a07f"
+}
