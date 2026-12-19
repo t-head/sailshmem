@@ -1,0 +1,2 @@
+case_id,name,binary,args,ranks,ranks_per_node,report_suite,case_path,transport,suite_profile
+func-func_810E_EIC-multi_nodes2-f97cb18a799bef5e,barrier_latency_ibrc_nprocs_4_npernodes_2_810E_EIC,device/coll/barrier_latency,,4,2,sailSHMEM_eic_func,test/cases/func/func_810E_EIC/multi_nodes2/test_case_barrier_latency_ibrc_nprocs_4_npernodes_2_810E_EIC.py,ibrc,oam810e_eic-func-2n-ibrc
