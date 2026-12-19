@@ -2,6 +2,7 @@
 
 const {createHmac, timingSafeEqual} = require('node:crypto');
 const modules = require('../review-modules.json');
+const policy = require('./issue-policy.cjs');
 const CHECK = 'PCCL Review Gate';
 const SIGNALS = ['.github/workflows/review-event.yml', '.github/workflows/review-event-backup.yml'];
 const QUEUE_SIGNAL = '.github/workflows/review-queue-event.yml';
@@ -67,9 +68,25 @@ function sameTarget(a, b) {
 
 async function targets(github, context) {
   const {repo, eventName, payload} = context;
-  if (['push', 'schedule', 'repository_dispatch'].includes(eventName)) {
+  if (eventName === 'issues' && payload.action === 'edited' && !payload.changes?.title) return [];
+  if (['push', 'schedule', 'repository_dispatch', 'issues'].includes(eventName)) {
     const open = await github.paginate(github.rest.pulls.list, {...repo, state: 'open', per_page: 100});
-    return withQueueTarget(github, repo, open.filter(supported).map(pr => ({number: pr.number})));
+    const selected = [];
+    for (const pr of open.filter(supported)) {
+      // Closing, deleting or transferring an issue may remove its sidebar link.
+      // Refresh all open PRs in those cases, even if the link has disappeared.
+      if (eventName === 'issues' && ['opened', 'edited', 'reopened'].includes(payload.action)) {
+        const id = policy.key(payload.repository.full_name, payload.issue.number);
+        try {
+          if (!(await policy.links(github, repo, pr)).has(id)) continue;
+        } catch {
+          // Invalidate this PR and retry with its latest head in refresh().
+          // A concurrent push must not prevent other PRs from being checked.
+        }
+      }
+      selected.push({number: pr.number});
+    }
+    return withQueueTarget(github, repo, selected);
   }
   const run = payload.workflow_run;
   if (eventName === 'workflow_run' && run.event === 'merge_group') {
@@ -248,7 +265,8 @@ async function saveState(github, repo, number, state, key) {
 }
 
 function samePR(a, b) {
-  return b.state === 'open' && !b.draft && a.head.sha === b.head.sha && a.base.ref === b.base.ref;
+  return b.state === 'open' && !b.draft && a.head.sha === b.head.sha &&
+    a.base.ref === b.base.ref && a.body === b.body;
 }
 
 async function refresh(github, context, core, target, publish, stateKey) {
@@ -363,8 +381,10 @@ async function refresh(github, context, core, target, publish, stateKey) {
     if (members.has(author) && await user(author)) eligibleIds.add(author);
     const reason = verdict(record, author, eligibleIds, required, decisions, sha);
     await core.summary.addHeading('Module review').addRaw(record.affected.join(', ')).write();
-    if (reason) {
-      await hold(reason);
+    operation = 'verify linked issue titles';
+    const issueError = await policy.issueProblem(github, repo, current);
+    if (issueError || reason) {
+      await hold(issueError || reason);
       return;
     }
 
@@ -391,7 +411,7 @@ async function refresh(github, context, core, target, publish, stateKey) {
     if (mergeSha && !sameTarget(await queuedTarget(github, repo), target)) return;
     if (samePR(pr, (await github.rest.pulls.get(params)).data)) {
       operation = 'publish the successful review status';
-      await status('success', 'All required module approvals are current');
+      await status('success', 'Linked issue titles and current module approvals passed');
     }
   } catch (error) {
     const code = Number.isInteger(error.status) ? ` (GitHub HTTP ${error.status})` : '';
