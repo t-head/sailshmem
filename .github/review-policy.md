@@ -44,6 +44,27 @@ or Admin access must approve the current head commit, even if the author
 has Write access. A new push needs a new approval. One qualifying approval
 starts CI. The module review requirements for merging apply separately.
 
+## Release branches
+
+Every branch under `release/`, including nested names, requires a squash PR,
+approval after the latest push, **sailSHMEM Tests Gate** and **PCCL Review Gate**.
+Both checks must come from GitHub Actions. The repository ruleset also blocks
+force pushes and deletion. Cut new releases from a reviewed commit on `main`
+so they include the CI workflow and review relays.
+
+For a release without `source-sanity.yml`, the review workflow on `main` runs
+the same build and tests against the PR merge commit. It verifies both parents
+and supplies the CI tools from its own pinned revision. Only a separate job
+on `main` can report that result on the PR head. A changed head or base needs
+a new run. A manual **sailSHMEM source sanity** run with `release_pr` provides
+diagnostics only.
+
+When the release lacks both review relays, the default branch handles PR
+activity and rechecks approvals on the 15-minute schedule. The review gate
+also checks the release CI result against the current base. To refresh sooner
+or retry a failed release build, run **Refresh sailSHMEM review gate** on
+`main` with the PR number.
+
 ## Enabling the gate
 
 The trusted workflow on `main` publishes the status using the built-in GitHub

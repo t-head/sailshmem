@@ -12,6 +12,14 @@ on:
     types: [checks_requested]
   push:
     branches: [main, ci/custom-hggcrt13-ubuntu24]
+  workflow_call:
+    inputs:
+      release_pr:
+        required: true
+        type: string
+      release_head:
+        required: true
+        type: string
   workflow_dispatch:
     inputs:
       fork_pr:
@@ -34,11 +42,13 @@ concurrency:
     (github.event.review.state != 'approved' || github.event.pull_request.head.repo.full_name == github.repository ||
     github.event.review.commit_id != github.event.pull_request.head.sha) && format('ignored-{0}', github.run_id) ||
     inputs.fork_pr && format('fork-{0}', inputs.fork_pr) ||
+    inputs.release_head && format('auto-release-{0}-{1}', inputs.release_pr, inputs.release_head) ||
     inputs.release_pr && format('release-{0}-{1}', github.ref, inputs.release_pr) ||
     github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name != 'pull_request_review' }}
+  cancel-in-progress: ${{ !inputs.release_head && github.event_name != 'pull_request_review' }}
 
 env:
+  ARTIFACT_SUFFIX: ${{ inputs.release_pr && format('-pr-{0}', inputs.release_pr) || '' }}
   VALIDATION_IMAGE: download.t-head.cn/docker_release/ppu:sdk2.2.2-hggcrt3-ubuntu24.04-py312-20261210
 
 jobs:
@@ -46,6 +56,7 @@ jobs:
     name: Check CI authorization
     if: >-
       github.repository == 't-head/sailshmem' &&
+      (!inputs.release_head || github.ref == 'refs/heads/main') &&
       (github.event_name != 'pull_request_review' ||
        (github.event.review.state == 'approved' && github.event.pull_request.head.repo.full_name != github.repository &&
         (github.event.pull_request.base.ref == 'main' || startsWith(github.event.pull_request.base.ref, 'release/'))))
@@ -55,18 +66,29 @@ jobs:
       checks: read
       contents: read
       pull-requests: read
+      statuses: read
     outputs:
       mode: ${{ steps.access.outputs.mode }}
       revision: ${{ steps.access.outputs.revision }}
+      base: ${{ steps.access.outputs.base }}
     steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        if: inputs.release_head != ''
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
       - uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
         id: access
+        env:
+          RELEASE_PR: ${{ inputs.release_pr }}
+          RELEASE_HEAD: ${{ inputs.release_head }}
         with:
           retries: 3
           script: |
             const {repo, payload, eventName, sha} = context;
-            const release = payload.inputs?.release_pr;
-            if (release && payload.inputs.fork_pr) throw new Error('Specify one PR input');
+            const release = process.env.RELEASE_PR;
+            const automatic = process.env.RELEASE_HEAD;
+            if (release && payload.inputs?.fork_pr) throw new Error('Specify one PR input');
             const requested = release || payload.inputs?.fork_pr;
             const pr = payload.pull_request;
             function select(mode, revision) {
@@ -89,6 +111,10 @@ jobs:
             if (!Number.isSafeInteger(number) || number < 1) throw new Error('Invalid PR number');
             const params = {...repo, pull_number: number};
             const {data: current} = await github.rest.pulls.get(params);
+            if (automatic) {
+              const ci = require(process.env.GITHUB_WORKSPACE + '/.github/scripts/release-ci.cjs');
+              if (!await ci.shouldRun(github, context, current, automatic)) return;
+            }
             if (current.state !== 'open' || !current.head.repo) throw new Error('Expected an open PR');
             const sameRepo = current.head.repo.id === payload.repository.id;
             const releaseBase = current.base.ref.startsWith('release/');
@@ -104,6 +130,7 @@ jobs:
               if (merge.parents.length !== 2 || merge.parents[0].sha !== current.base.sha ||
                   merge.parents[1].sha !== head) throw new Error('Merge does not match the current PR');
               core.info(`PR #${number}: ${reason}. Testing ${current.base.sha} + ${head} at ${revision}.`);
+              core.setOutput('base', current.base.sha);
               return select('direct', revision);
             }
             if (release && sameRepo && current.user.type === 'User' && await canWrite(current.user.login)) {
@@ -134,7 +161,7 @@ jobs:
               }
               return admit(`${review.user.login} approved ${head}`);
             }
-            if (requested) throw new Error('A writer must approve the current PR commit');
+            if (requested && !automatic) throw new Error('A writer must approve the current PR commit');
             core.notice('Waiting for a writer to approve the current fork PR commit');
             if (eventName === 'pull_request') select('wait', sha);
 
@@ -209,7 +236,7 @@ jobs:
             "$VALIDATION_IMAGE" /checkout/.github/ci/build.sh
       - uses: actions/upload-artifact@v4
         with:
-          name: sailshmem-hggcrt13-ubuntu24.04
+          name: sailshmem-hggcrt13-ubuntu24.04${{ env.ARTIFACT_SUFFIX }}
           path: |
             ${{ steps.compile.outputs.out }}/sanity.tar.gz
             ${{ steps.compile.outputs.out }}/sanity.sha256
@@ -250,7 +277,7 @@ jobs:
       - *release-tools
       - uses: actions/download-artifact@v4
         with:
-          name: sailshmem-hggcrt13-ubuntu24.04
+          name: sailshmem-hggcrt13-ubuntu24.04${{ env.ARTIFACT_SUFFIX }}
           path: ci-build
       - name: Create a fresh run-owned result directory
         id: results
@@ -288,7 +315,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always() && steps.results.outcome == 'success'
         with:
-          name: sailshmem-sanity-results-${{ matrix.platform }}
+          name: sailshmem-sanity-results-${{ matrix.platform }}${{ env.ARTIFACT_SUFFIX }}
           path: ${{ steps.results.outputs.directory }}/
           if-no-files-found: error
           overwrite: true
@@ -306,7 +333,7 @@ jobs:
       (needs.access.result == 'failure' || needs.access.outputs.mode == 'direct' || needs.access.outputs.mode == 'review') &&
       'sailSHMEM Tests Gate' || 'No CI admission' }}
     if: >-
-      always() && (inputs.release_pr || inputs.fork_pr || needs.access.result == 'failure' ||
+      always() && ((inputs.release_pr && !inputs.release_head) || inputs.fork_pr || needs.access.result == 'failure' ||
       needs.access.outputs.mode == 'direct' || needs.access.outputs.mode == 'review')
     needs: [access, prepare, build, hardware]
     runs-on: ubuntu-24.04
@@ -320,3 +347,35 @@ jobs:
         run: |
           echo "prepare=$PREPARE build=$BUILD hardware=$HARDWARE"
           test "$PREPARE:$BUILD:$HARDWARE" = success:success:success
+
+  release-status:
+    name: Report release CI on the tested PR
+    needs: [access, gate]
+    if: >-
+      !cancelled() && inputs.release_head && github.ref == 'refs/heads/main' &&
+      github.repository == 't-head/sailshmem' && needs.access.result == 'success' &&
+      needs.access.outputs.mode == 'direct' && needs.access.outputs.base && needs.access.outputs.revision
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+      statuses: write
+    steps:
+      # Only trusted main code sees the write token. Do not download PR artifacts.
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
+        env:
+          PR: ${{ inputs.release_pr }}
+          HEAD: ${{ inputs.release_head }}
+          BASE: ${{ needs.access.outputs.base }}
+          REVISION: ${{ needs.access.outputs.revision }}
+          RESULT: ${{ needs.gate.result }}
+        with:
+          script: |
+            const ci = require(process.env.GITHUB_WORKSPACE + '/.github/scripts/release-ci.cjs');
+            const {PR, HEAD, BASE, REVISION, RESULT} = process.env;
+            await ci.publish(github, context, Number(PR), HEAD, BASE, REVISION, RESULT === 'success');
