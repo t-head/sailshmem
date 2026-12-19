@@ -3,7 +3,6 @@
 const {createHmac, timingSafeEqual} = require('node:crypto');
 const modules = require('../review-modules.json');
 const policy = require('./issue-policy.cjs');
-const release = require('./release-ci.cjs');
 const CHECK = 'PCCL Review Gate';
 const SIGNALS = ['.github/workflows/review-event.yml', '.github/workflows/review-event-backup.yml'];
 const QUEUE_SIGNAL = '.github/workflows/review-queue-event.yml';
@@ -35,11 +34,6 @@ function identify(context) {
 function supported(pr) {
   return pr.state === 'open' && !pr.draft &&
     (pr.base.ref === 'main' || pr.base.ref.startsWith('release/'));
-}
-
-function targetFor(pr) {
-  return pr.base.ref.startsWith('release/') ?
-    {number: pr.number, release: pr.head.sha} : {number: pr.number};
 }
 
 async function queuedTarget(github, repo) {
@@ -90,7 +84,7 @@ async function targets(github, context) {
           // A concurrent push must not prevent other PRs from being checked.
         }
       }
-      selected.push(targetFor(pr));
+      selected.push({number: pr.number});
     }
     return withQueueTarget(github, repo, selected);
   }
@@ -108,7 +102,7 @@ async function targets(github, context) {
   if (!supported(pr)) return [];
   if (run?.event === 'pull_request_review' && !run.pull_requests.length &&
       (run.head_repository?.id !== pr.head.repo?.id || run.head_branch !== pr.head.ref)) return [];
-  return withQueueTarget(github, repo, [targetFor(pr)]);
+  return withQueueTarget(github, repo, [{number}]);
 }
 
 function publisher(github, context) {
@@ -272,7 +266,7 @@ async function saveState(github, repo, number, state, key) {
 
 function samePR(a, b) {
   return b.state === 'open' && !b.draft && a.head.sha === b.head.sha &&
-    a.base.ref === b.base.ref && a.base.sha === b.base.sha && a.body === b.body;
+    a.base.ref === b.base.ref && a.body === b.body;
 }
 
 async function refresh(github, context, core, target, publish, stateKey) {
@@ -394,8 +388,7 @@ async function refresh(github, context, core, target, publish, stateKey) {
       return;
     }
 
-    // Require an unchanged deployed relay. Older release branches rely on
-    // the default branch's PR events and scheduled review refresh instead.
+    // At least one unchanged relay must forward future review changes.
     operation = 'verify the review notification workflow';
     async function readSignal(path, ref) {
       try {
@@ -405,19 +398,13 @@ async function refresh(github, context, core, target, publish, stateKey) {
       }
     }
     const signals = await Promise.all(SIGNALS.map(path => Promise.all([
-      readSignal(path, pr.base.sha), readSignal(path, sha),
+      readSignal(path, pr.base.ref), readSignal(path, sha),
     ])));
     if (!signals.some(([trusted]) => trusted)) {
-      if (!pr.base.ref.startsWith('release/') || signals.some(([, proposed]) => proposed) ||
-          !await readSignal(SIGNALS[0], context.sha) || !await release.legacy(github, repo, current)) {
-        await hold('Install the review notification workflows on the target branch');
-        return;
-      }
-      if (await release.result(github, repo, current) !== 'success') {
-        await hold('Waiting for release CI on the current base and head');
-        return;
-      }
-    } else if (!signals.some(([trusted, proposed]) => trusted && trusted === proposed)) {
+      await hold('Install the review notification workflows on the target branch');
+      return;
+    }
+    if (!signals.some(([trusted, proposed]) => trusted && trusted === proposed)) {
       await hold('Keep at least one deployed review signal unchanged');
       return;
     }

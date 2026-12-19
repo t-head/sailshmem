@@ -8,13 +8,7 @@ on:
     types: [completed]
   push:
     branches: [main]
-    paths:
-      - '.github/review-modules.json'
-      - '.github/scripts/review-gate.cjs'
-      - '.github/scripts/issue-policy.cjs'
-      - '.github/scripts/release-ci.cjs'
-      - '.github/workflows/source-sanity.yml'
-      - '.github/workflows/review-gate.yml'
+    paths: ['.github/review-modules.json', '.github/scripts/review-gate.cjs', '.github/scripts/issue-policy.cjs']
   schedule:
     - cron: '7,22,37,52 * * * *'
   repository_dispatch:
@@ -38,7 +32,6 @@ jobs:
     timeout-minutes: 5
     outputs:
       targets: ${{ steps.targets.outputs.targets }}
-      releases: ${{ steps.targets.outputs.releases }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -49,26 +42,7 @@ jobs:
         with:
           script: |
             const gate = require(process.env.GITHUB_WORKSPACE + '/.github/scripts/review-gate.cjs');
-            const targets = await gate.targets(github, context);
-            core.setOutput('targets', JSON.stringify(targets));
-            core.setOutput('releases', JSON.stringify(targets.filter(target => target.release)));
-
-  release:
-    needs: targets
-    if: needs.targets.outputs.releases != '[]' && github.event_name != 'issues'
-    strategy:
-      fail-fast: false
-      matrix:
-        target: ${{ fromJSON(needs.targets.outputs.releases) }}
-    permissions:
-      checks: read
-      contents: read
-      pull-requests: read
-      statuses: write
-    uses: ./.github/workflows/source-sanity.yml
-    with:
-      release_pr: ${{ format('{0}', matrix.target.number) }}
-      release_head: ${{ matrix.target.release }}
+            core.setOutput('targets', JSON.stringify(await gate.targets(github, context)));
 
   invalidate:
     needs: targets

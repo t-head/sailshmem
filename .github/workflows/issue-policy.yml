@@ -10,12 +10,10 @@ on:
     paths:
       - '.github/ISSUE_TEMPLATE/**'
       - '.github/scripts/issue-policy*.cjs'
-      - '.github/scripts/release-ci*.cjs'
       - '.github/scripts/review-gate.cjs'
       - '.github/review-modules.json'
       - '.github/workflows/issue-policy.yml'
       - '.github/workflows/review-gate.yml'
-      - '.github/workflows/source-sanity.yml'
 
 permissions:
   contents: read
@@ -50,4 +48,4 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - run: node --test .github/scripts/issue-policy.test.cjs .github/scripts/release-ci.test.cjs
+      - run: node --test .github/scripts/issue-policy.test.cjs
