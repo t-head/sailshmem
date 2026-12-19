@@ -18,6 +18,10 @@ on:
         description: Optional fork PR number to validate with its current approval
         required: false
         type: string
+      release_pr:
+        description: Optional release PR number to test with the workflow revision's CI tools
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -29,7 +33,9 @@ concurrency:
     sailshmem-sanity-${{ github.event_name == 'pull_request_review' &&
     (github.event.review.state != 'approved' || github.event.pull_request.head.repo.full_name == github.repository ||
     github.event.review.commit_id != github.event.pull_request.head.sha) && format('ignored-{0}', github.run_id) ||
-    inputs.fork_pr && format('fork-{0}', inputs.fork_pr) || github.event.pull_request.number || github.ref }}
+    inputs.fork_pr && format('fork-{0}', inputs.fork_pr) ||
+    inputs.release_pr && format('release-{0}-{1}', github.ref, inputs.release_pr) ||
+    github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name != 'pull_request_review' }}
 
 env:
@@ -59,7 +65,9 @@ jobs:
           retries: 3
           script: |
             const {repo, payload, eventName, sha} = context;
-            const requested = payload.inputs?.fork_pr;
+            const release = payload.inputs?.release_pr;
+            if (release && payload.inputs.fork_pr) throw new Error('Specify one PR input');
+            const requested = release || payload.inputs?.fork_pr;
             const pr = payload.pull_request;
             function select(mode, revision) {
               core.setOutput('mode', mode);
@@ -78,15 +86,29 @@ jobs:
             }
 
             const number = requested ? Number(requested) : pr.number;
-            if (!Number.isSafeInteger(number) || number < 1) throw new Error('Invalid fork PR number');
+            if (!Number.isSafeInteger(number) || number < 1) throw new Error('Invalid PR number');
             const params = {...repo, pull_number: number};
             const {data: current} = await github.rest.pulls.get(params);
-            if (current.state !== 'open' || !current.head.repo || current.head.repo.id === payload.repository.id ||
-                (current.base.ref !== 'main' && !current.base.ref.startsWith('release/'))) {
-              throw new Error('Expected an open fork PR targeting main or a release branch');
+            if (current.state !== 'open' || !current.head.repo) throw new Error('Expected an open PR');
+            const sameRepo = current.head.repo.id === payload.repository.id;
+            const releaseBase = current.base.ref.startsWith('release/');
+            if (release ? !releaseBase : sameRepo || (!releaseBase && current.base.ref !== 'main')) {
+              throw new Error('Unexpected PR source or target branch');
             }
             const head = current.head.sha;
             if (pr && pr.head.sha !== head) throw new Error('The PR head changed');
+            async function admit(reason) {
+              const revision = requested ? current.merge_commit_sha : sha;
+              if (!revision || (requested && !current.mergeable)) throw new Error('No merge commit available');
+              const {data: merge} = await github.rest.git.getCommit({...repo, commit_sha: revision});
+              if (merge.parents.length !== 2 || merge.parents[0].sha !== current.base.sha ||
+                  merge.parents[1].sha !== head) throw new Error('Merge does not match the current PR');
+              core.info(`PR #${number}: ${reason}. Testing ${current.base.sha} + ${head} at ${revision}.`);
+              return select('direct', revision);
+            }
+            if (release && sameRepo && current.user.type === 'User' && await canWrite(current.user.login)) {
+              return admit('same-repository author with write access');
+            }
             const reviews = await github.paginate(github.rest.pulls.listReviews, {...params, per_page: 100});
             // GitHub lists reviews chronologically. Comments do not replace a verdict.
             const latest = new Map();
@@ -110,14 +132,9 @@ jobs:
                   return;
                 }
               }
-              const revision = requested ? current.merge_commit_sha : sha;
-              if (!revision) throw new Error('No merge commit available');
-              const {data: merge} = await github.rest.git.getCommit({...repo, commit_sha: revision});
-              if (merge.parents[1]?.sha !== head) throw new Error('Merge does not include the approved head');
-              core.info(`PR #${number}: ${review.user.login} approved ${head}. Testing ${revision}.`);
-              return select('direct', revision);
+              return admit(`${review.user.login} approved ${head}`);
             }
-            if (requested) throw new Error('A writer must approve the current fork PR commit');
+            if (requested) throw new Error('A writer must approve the current PR commit');
             core.notice('Waiting for a writer to approve the current fork PR commit');
             if (eventName === 'pull_request') select('wait', sha);
 
@@ -134,6 +151,20 @@ jobs:
         with:
           ref: ${{ needs.access.outputs.revision || github.sha }}
           persist-credentials: false
+      - &release-tools
+        name: Load pinned CI tools for the release merge
+        if: inputs.release_pr != ''
+        shell: bash
+        env:
+          REVISION: ${{ needs.access.outputs.revision }}
+          TOOLS: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$REVISION"
+          git fetch --no-tags --depth=1 origin "$TOOLS"
+          rm -rf -- .github
+          git archive "$TOOLS" .github/ci .github/xtest .github/workflows | tar -xf -
+          echo "CI tools $TOOLS on release merge $REVISION"
       - run: |
           python3 -B -m unittest discover -s .github/xtest -v
           python3 .github/xtest/run_cases.py m890p --validate-only
@@ -165,6 +196,7 @@ jobs:
         with:
           ref: ${{ needs.access.outputs.revision }}
           persist-credentials: false
+      - *release-tools
       - name: Compile and package the checked-out revision
         id: compile
         shell: bash
@@ -215,6 +247,7 @@ jobs:
         with:
           ref: ${{ needs.access.outputs.revision }}
           persist-credentials: false
+      - *release-tools
       - uses: actions/download-artifact@v4
         with:
           name: sailshmem-hggcrt13-ubuntu24.04
@@ -269,11 +302,11 @@ jobs:
   gate:
     # Skipped jobs can satisfy required checks. Reserve this name for admitted runs.
     name: >-
-      ${{ inputs.fork_pr && 'Fork CI validation' ||
+      ${{ inputs.release_pr && 'Release CI validation' || inputs.fork_pr && 'Fork CI validation' ||
       (needs.access.result == 'failure' || needs.access.outputs.mode == 'direct' || needs.access.outputs.mode == 'review') &&
       'sailSHMEM Tests Gate' || 'No CI admission' }}
     if: >-
-      always() && (inputs.fork_pr || needs.access.result == 'failure' ||
+      always() && (inputs.release_pr || inputs.fork_pr || needs.access.result == 'failure' ||
       needs.access.outputs.mode == 'direct' || needs.access.outputs.mode == 'review')
     needs: [access, prepare, build, hardware]
     runs-on: ubuntu-24.04
