@@ -1,0 +1,2 @@
+case_id,name,binary,args,ranks,ranks_per_node,report_suite,case_path,transport,suite_profile
+func-func_810E_EIC-multi_nodes2-cac5370facdfed85,barrier_on_stream_cudagraph_ibgda_nprocs_16_npernodes_8_810E_EIC,host/coll/barrier_on_stream,--hggcgraph,16,8,sailSHMEM_eic_func,test/cases/func/func_810E_EIC/multi_nodes2/test_case_barrier_on_stream_cudagraph_ibgda_nprocs_16_npernodes_8_810E_EIC.py,ibgda,oam810e_eic-func-2n-ibgda
