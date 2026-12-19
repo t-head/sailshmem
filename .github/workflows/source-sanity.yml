@@ -1,0 +1,289 @@
+# Copyright (c) 2026 T-Head (Shanghai) Semiconductor Co., Ltd. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+name: sailSHMEM source sanity
+
+on:
+  # Always use the trusted base workflow for PR authorization and job definitions.
+  # Only the validated PR head is checked out by downstream jobs.
+  pull_request_target:
+    branches: [main, 'release/**']
+    types: [opened, synchronize, reopened, ready_for_review]
+  pull_request_review:
+    types: [submitted]
+  merge_group:
+    types: [checks_requested]
+  push:
+    branches: [main, ci/custom-hggcrt13-ubuntu24]
+  workflow_dispatch:
+    inputs:
+      fork_pr:
+        description: Optional fork PR number to validate with its current approval
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  # A push supersedes old work. Fork approvals queue behind the current run
+  # and recheck its result. Comments and same-repository reviews stay isolated.
+  group: >-
+    sailshmem-sanity-${{ github.event_name == 'pull_request_review' &&
+    (github.event.review.state != 'approved' || github.event.pull_request.head.repo.full_name == github.repository ||
+    github.event.review.commit_id != github.event.pull_request.head.sha) && format('ignored-{0}', github.run_id) ||
+    inputs.fork_pr && format('fork-{0}', inputs.fork_pr) || github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'pull_request_review' }}
+
+env:
+  VALIDATION_IMAGE: download.t-head.cn/docker_release/ppu:sdk2.2.2-hggcrt3-ubuntu24.04-py312-20261210
+
+jobs:
+  access:
+    name: Check CI authorization
+    if: >-
+      github.repository == 't-head/sailshmem' &&
+      (github.event_name != 'pull_request_review' ||
+       (github.event.review.state == 'approved' && github.event.pull_request.head.repo.full_name != github.repository &&
+        (github.event.pull_request.base.ref == 'main' || startsWith(github.event.pull_request.base.ref, 'release/'))))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      checks: read
+      contents: read
+      pull-requests: read
+    outputs:
+      mode: ${{ steps.access.outputs.mode }}
+      revision: ${{ steps.access.outputs.revision }}
+    steps:
+      - uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
+        id: access
+        with:
+          retries: 3
+          script: |
+            const {repo, payload, eventName, sha} = context;
+            const requested = payload.inputs?.fork_pr;
+            const pr = payload.pull_request;
+            function select(mode, revision) {
+              core.setOutput('mode', mode);
+              core.setOutput('revision', revision);
+            }
+            async function canWrite(username) {
+              const {data} = await github.rest.repos.getCollaboratorPermissionLevel({...repo, username});
+              return ['write', 'maintain', 'admin'].includes(data.permission);
+            }
+
+            if (!requested && ['push', 'merge_group', 'workflow_dispatch'].includes(eventName)) {
+              return select('direct', sha);
+            }
+            if (eventName === 'pull_request_target' && pr.head.repo?.id === payload.repository.id) {
+              return select(await canWrite(pr.user.login) ? 'direct' : 'review', pr.head.sha);
+            }
+
+            const number = requested ? Number(requested) : pr.number;
+            if (!Number.isSafeInteger(number) || number < 1) throw new Error('Invalid fork PR number');
+            const params = {...repo, pull_number: number};
+            const {data: current} = await github.rest.pulls.get(params);
+            if (current.state !== 'open' || !current.head.repo || current.head.repo.id === payload.repository.id ||
+                (current.base.ref !== 'main' && !current.base.ref.startsWith('release/'))) {
+              throw new Error('Expected an open fork PR targeting main or a release branch');
+            }
+            const head = current.head.sha;
+            if (pr && pr.head.sha !== head) throw new Error('The PR head changed');
+            const reviews = await github.paginate(github.rest.pulls.listReviews, {...params, per_page: 100});
+            // GitHub lists reviews chronologically. Comments do not replace a verdict.
+            const latest = new Map();
+            for (const review of reviews) {
+              if (review.user?.type === 'User' && review.user.id !== current.user.id &&
+                  ['APPROVED', 'CHANGES_REQUESTED', 'DISMISSED'].includes(review.state)) {
+                latest.set(review.user.id, review);
+              }
+            }
+            for (const review of latest.values()) {
+              if (review.state !== 'APPROVED' || review.commit_id !== head) continue;
+              if (payload.review && payload.review.id !== review.id) continue;
+              if (!await canWrite(review.user.login)) continue;
+              if (payload.review) {
+                const {data} = await github.rest.checks.listForRef({
+                  ...repo, ref: head, check_name: 'sailSHMEM Tests Gate', filter: 'latest',
+                });
+                const gate = data.check_runs.find(run => run.app?.slug === 'github-actions');
+                if (gate?.conclusion === 'success') {
+                  core.info(`CI already passed for PR #${number} at ${head}.`);
+                  return;
+                }
+              }
+              // Test the immutable approved head. A workflow revision from the trusted
+              // base performs this check before any self-hosted job checks out that head.
+              core.info(`PR #${number}: ${review.user.login} approved ${head}. Testing ${head}.`);
+              return select('direct', head);
+            }
+            if (requested) throw new Error('A writer must approve the current fork PR commit');
+            core.notice('Waiting for a writer to approve the current fork PR commit');
+            if (eventName === 'pull_request_target') select('wait', head);
+
+  prepare:
+    name: Validate source-derived cases
+    needs: access
+    if: >-
+      !cancelled() && (needs.access.outputs.revision != '' ||
+      (github.repository != 't-head/sailshmem' && github.event_name != 'pull_request_review'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.access.outputs.revision || github.sha }}
+          persist-credentials: false
+      - run: |
+          python3 -B -m unittest discover -s .github/xtest -v
+          python3 .github/xtest/run_cases.py m890p --validate-only
+          python3 .github/xtest/run_cases.py oam810e_eic --validate-only
+          python3 .github/xtest/run_cases.py m890p-2n --validate-only
+          python3 .github/xtest/run_cases.py oam810e_eic-2n --validate-only
+          python3 .github/xtest/run_cases.py m890p-ibrc-2n --validate-only
+          python3 .github/xtest/run_cases.py oam810e_eic-ibrc-2n --validate-only
+
+  review:
+    needs: access
+    if: needs.access.outputs.mode == 'review'
+    uses: t-head/.github/.github/workflows/human-review.yml@main
+    permissions:
+      contents: read
+      pull-requests: read
+
+  build:
+    needs: [prepare, access, review]
+    if: >-
+      !cancelled() && needs.prepare.result == 'success' && needs.access.result == 'success' &&
+      (needs.access.outputs.mode == 'direct' ||
+       (needs.access.outputs.mode == 'review' && needs.review.result == 'success'))
+    name: Build HGGCRT 13 / Ubuntu 24.04
+    runs-on: x86-ubuntu2404-8-32
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.access.outputs.revision }}
+          persist-credentials: false
+      - name: Compile and package the checked-out revision
+        id: compile
+        shell: bash
+        run: |
+          set -euo pipefail
+          out=$(mktemp -d "$RUNNER_TEMP/sailshmem.XXXXXX")
+          echo "out=$out" >> "$GITHUB_OUTPUT"
+          docker run --rm --pull=always --entrypoint bash \
+            --volume "$GITHUB_WORKSPACE:/checkout:ro" --volume "$out:/out" \
+            "$VALIDATION_IMAGE" /checkout/.github/ci/build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sailshmem-hggcrt13-ubuntu24.04
+          path: |
+            ${{ steps.compile.outputs.out }}/sanity.tar.gz
+            ${{ steps.compile.outputs.out }}/sanity.sha256
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+          retention-days: 7
+      - name: Remove build staging
+        if: always() && steps.compile.outputs.out != ''
+        env:
+          OUT: ${{ steps.compile.outputs.out }}
+        run: rm -rf -- "$OUT"
+
+  hardware:
+    name: ${{ matrix.nodes == 2 && format('Two-node {0} op smoke', matrix.transport) || 'Single-node sanity' }} (${{ matrix.platform }})
+    needs: [access, build]
+    # The build job has already checked PR eligibility.
+    if: ${{ !cancelled() && needs.build.result == 'success' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {platform: m890p, nodes: 1, cards: 8, selector: 'board-type=ZW-M890P,nic-type=cx8'}
+          - {platform: oam810e_eic, nodes: 1, cards: 2, selector: 'board-type=OAM-810E,nic-type=eic'}
+          - {platform: m890p-2n, transport: IBGDA, nodes: 2, cards: 8, selector: 'board-type=ZW-M890P,nic-type=cx8'}
+          - {platform: m890p-ibrc-2n, transport: IBRC, nodes: 2, cards: 8, selector: 'board-type=ZW-M890P,nic-type=cx8'}
+          - {platform: oam810e_eic-2n, transport: IBGDA, nodes: 2, cards: 2, selector: 'board-type=OAM-810E,nic-type=eic'}
+          - {platform: oam810e_eic-ibrc-2n, transport: IBRC, nodes: 2, cards: 2, selector: 'board-type=OAM-810E,nic-type=eic'}
+    runs-on: k8s-runner-group-cpu-thead
+    container:
+      image: ghcr.io/actions/actions-runner:latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.access.outputs.revision }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: sailshmem-hggcrt13-ubuntu24.04
+          path: ci-build
+      - name: Create a fresh run-owned result directory
+        id: results
+        run: |
+          root='/wl_nas/devops/${{ github.run_id }}-${{ github.run_attempt }}'
+          mkdir -p "$root"
+          dir=$(mktemp -d "$root/sanity-${{ matrix.platform }}.XXXXXX")
+          echo "directory=$dir" >> "$GITHUB_OUTPUT"
+          echo "uid=$(id -u)" >> "$GITHUB_OUTPUT"
+          echo "gid=$(id -g)" >> "$GITHUB_OUTPUT"
+      - uses: t-head/ci-infra/cluster-run@main
+        with:
+          image: ${{ env.VALIDATION_IMAGE }}
+          namespace: ppu-sched
+          launch_mode: ${{ matrix.nodes == 2 && 'master' || 'each-node' }}
+          nnodes: ${{ matrix.nodes == 2 && 2 || 0 }}
+          rack_policy: ${{ matrix.nodes == 2 && startsWith(matrix.platform, 'm890p-') && 'same' || '' }}
+          nproc_per_node: ${{ matrix.cards }}
+          node_selector: ${{ matrix.selector }}
+          timeout_minutes: 150
+          cleanup_policy: always
+          container_options: |
+            privileged: true
+            host_network: true
+            dns_policy: ClusterFirstWithHostNet
+          host_volumes: /dev/infiniband:/dev/infiniband
+          setup_command: |
+            cd /workspace/source
+            source .github/ci/setup-worker.sh '${{ matrix.platform }}' '${{ needs.access.outputs.revision }}'
+          command: |
+            set -e
+            cd /workspace/source
+            bash .github/ci/test.sh '${{ matrix.platform }}' '/mnt${{ steps.results.outputs.directory }}' \
+              '${{ steps.results.outputs.uid }}' '${{ steps.results.outputs.gid }}'
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.results.outcome == 'success'
+        with:
+          name: sailshmem-sanity-results-${{ matrix.platform }}
+          path: ${{ steps.results.outputs.directory }}/
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 14
+      - name: Remove run-owned results from NAS
+        if: always() && steps.results.outcome == 'success'
+        env:
+          RESULTS: ${{ steps.results.outputs.directory }}
+        run: rm -rf -- "$RESULTS"
+
+  gate:
+    # Skipped jobs can satisfy required checks. Reserve this name for admitted runs.
+    name: >-
+      ${{ inputs.fork_pr && 'Fork CI validation' ||
+      (needs.access.result == 'failure' || needs.access.outputs.mode == 'direct' || needs.access.outputs.mode == 'review') &&
+      'sailSHMEM Tests Gate' || 'No CI admission' }}
+    if: >-
+      always() && (inputs.fork_pr || needs.access.result == 'failure' ||
+      needs.access.outputs.mode == 'direct' || needs.access.outputs.mode == 'review')
+    needs: [access, prepare, build, hardware]
+    runs-on: ubuntu-24.04
+    permissions: {}
+    steps:
+      - name: Require every build and hardware suite to pass
+        env:
+          PREPARE: ${{ needs.prepare.result }}
+          BUILD: ${{ needs.build.result }}
+          HARDWARE: ${{ needs.hardware.result }}
+        run: |
+          echo "prepare=$PREPARE build=$BUILD hardware=$HARDWARE"
+          test "$PREPARE:$BUILD:$HARDWARE" = success:success:success
