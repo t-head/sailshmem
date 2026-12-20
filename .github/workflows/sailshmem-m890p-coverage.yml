@@ -1,0 +1,278 @@
+# Copyright (c) 2026 T-HEAD (Shanghai) Semiconductor Co., Ltd. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+name: sailSHMEM M890P CX8 host coverage
+
+on:
+  # Bootstrap the first hardware validation from the personal coverage branch.
+  push:
+    branches: [ci/m890p-code-coverage]
+    paths:
+      - '.github/workflows/sailshmem-m890p-coverage.yml'
+      - '.github/ci/coverage-build.sh'
+      - '.github/ci/coverage.py'
+      - '.github/ci/test_coverage.py'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  # Coverage runs on different refs share the same hardware budget.
+  group: sailshmem-m890p-host-coverage
+  cancel-in-progress: false
+
+env:
+  VALIDATION_IMAGE: download.t-head.cn/docker_release/ppu:sdk2.2.2-hggcrt3-ubuntu24.04-py312-20261210
+  COVERAGE_KEY: sailshmem-m890p-gcov-${{ github.run_id }}-${{ github.run_attempt }}
+  COVERAGE_ROOT: /wl_nas/github/comm/${{ github.run_id }}-${{ github.run_attempt }}
+
+jobs:
+  prepare:
+    if: >-
+      github.repository == 't-head/sailshmem' &&
+      (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch' ||
+       (github.event_name == 'push' && github.ref == 'refs/heads/ci/m890p-code-coverage'))
+    name: Validate the single-node M890P coverage selection
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Test the coverage helper and reviewed Case selection
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -B -m unittest discover -s .github/ci -p 'test_coverage.py' -v
+          python3 -B -m unittest discover -s .github/xtest -v
+          python3 .github/xtest/run_cases.py m890p --validate-only
+          python3 -B .github/ci/coverage.py select --output coverage-selection/selection.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.COVERAGE_KEY }}-selection
+          path: coverage-selection/selection.json
+          if-no-files-found: error
+          retention-days: 14
+
+  build:
+    needs: prepare
+    name: Build host-instrumented sailSHMEM and test executables once
+    runs-on: x86-ubuntu2404-8-32
+    timeout-minutes: 240
+    container:
+      image: download.t-head.cn/docker_release/ppu:sdk2.2.2-hggcrt3-ubuntu24.04-py312-20261210
+      options: --runtime=runc --cpus=8 --memory=28g --pids-limit=2048
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: sailshmem
+          persist-credentials: false
+      - name: Build the instrumented runtime with bounded parallelism
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p coverage-build
+          exec > >(tee coverage-build/build.log) 2>&1
+          bash sailshmem/.github/ci/coverage-build.sh \
+            "$GITHUB_WORKSPACE/sailshmem" /workspace/source "$GITHUB_WORKSPACE/coverage-build"
+      - name: Upload the coverage build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.COVERAGE_KEY }}-build-log
+          path: coverage-build/build.log
+          if-no-files-found: warn
+          retention-days: 14
+      - name: Upload the verified coverage runtime and build notes
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.COVERAGE_KEY }}-runtime
+          path: |
+            coverage-build/sanity.tar.gz
+            coverage-build/sanity.sha256
+            coverage-build/gcov-version.txt
+          if-no-files-found: error
+          retention-days: 14
+
+  execute:
+    needs: [prepare, build]
+    name: Run 17 M890P Cases with host instrumentation
+    runs-on: k8s-runner-group-cpu-thead
+    container:
+      image: ghcr.io/actions/actions-runner:latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ env.COVERAGE_KEY }}-runtime
+          path: ci-build
+      - name: Create a fresh run-owned coverage directory
+        id: results
+        shell: bash
+        run: |
+          set -euo pipefail
+          root='${{ env.COVERAGE_ROOT }}'
+          mkdir -p "$root"
+          directory=$(mktemp -d "$root/m890p.XXXXXX")
+          echo "directory=$directory" >> "$GITHUB_OUTPUT"
+          echo "uid=$(id -u)" >> "$GITHUB_OUTPUT"
+          echo "gid=$(id -g)" >> "$GITHUB_OUTPUT"
+      - name: Execute the reviewed Cases and collect raw GCOV counters
+        uses: t-head/ci-infra/cluster-run@main
+        with:
+          image: ${{ env.VALIDATION_IMAGE }}
+          namespace: ppu-sched
+          launch_mode: each-node
+          nnodes: 0
+          nproc_per_node: 8
+          node_selector: board-type=ZW-M890P,nic-type=cx8
+          timeout_minutes: 150
+          cleanup_policy: always
+          container_options: |
+            privileged: true
+            host_network: true
+            dns_policy: ClusterFirstWithHostNet
+          host_volumes: >-
+            /dev/infiniband:/dev/infiniband,
+            /wl_nas/github/comm/${{ github.run_id }}-${{ github.run_attempt }}:/mnt/wl_nas/github/comm/${{ github.run_id }}-${{ github.run_attempt }}:rw
+          setup_command: |
+            set -eo pipefail
+            cd /workspace/source
+            source .github/ci/setup-worker.sh m890p '${{ github.sha }}'
+          command: |
+            set -eo pipefail
+            cd /workspace/source
+            umask 022
+            shared='/mnt${{ steps.results.outputs.directory }}'
+            mkdir -p "$shared/results"
+            status=0
+            bash .github/ci/test.sh m890p "$shared/results" \
+              '${{ steps.results.outputs.uid }}' '${{ steps.results.outputs.gid }}' || status=$?
+            printf '%s\n' "$status" > "$shared/test-exit-status.txt"
+            profile_status=0
+            python3 -B .github/ci/coverage.py profiles \
+              --build build --output "$shared/profiles.tar.gz" || profile_status=$?
+            if [[ $status -ne 0 ]]; then exit "$status"; fi
+            exit "$profile_status"
+      - id: shard
+        name: Upload Case evidence and raw coverage profiles
+        if: always() && !cancelled()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.COVERAGE_KEY }}-shard
+          path: ${{ steps.results.outputs.directory }}/
+          if-no-files-found: warn
+          retention-days: 14
+      - name: Remove this attempt's NAS directory after upload
+        if: always() && steps.shard.outputs.artifact-id
+        shell: bash
+        run: |
+          set -euo pipefail
+          directory='${{ steps.results.outputs.directory }}'
+          [[ "$directory" == '${{ env.COVERAGE_ROOT }}'/m890p.* ]]
+          rm -rf -- "$directory"
+
+  report:
+    needs: [prepare, build, execute]
+    if: always() && !cancelled() && needs.prepare.result == 'success' && needs.build.result == 'success'
+    name: Render HTML and Cobertura XML from the raw profiles
+    runs-on: x86-ubuntu2404-8-32
+    timeout-minutes: 60
+    container:
+      image: download.t-head.cn/docker_release/ppu:sdk2.2.2-hggcrt3-ubuntu24.04-py312-20261210
+      options: --runtime=runc --cpus=8 --memory=28g --pids-limit=2048
+    env:
+      EXECUTION_RESULT: ${{ needs.execute.result }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: sailshmem
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ env.COVERAGE_KEY }}-runtime
+          path: coverage-download
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ env.COVERAGE_KEY }}-selection
+          path: coverage-selection
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: ${{ env.COVERAGE_KEY }}-shard
+          path: coverage-shard
+      - id: collect
+        name: Reconcile Case results and generate the host coverage report
+        shell: bash
+        run: |
+          set -euo pipefail
+          (cd coverage-download && sha256sum -c sanity.sha256)
+          mkdir -p /workspace
+          test ! -e /workspace/source
+          cp -a sailshmem /workspace/source
+          tar -xzf coverage-download/sanity.tar.gz -C /workspace/source
+          bash sailshmem/.github/ci/ubuntu-deps.sh gcc python3-venv
+          python3 -m venv "$RUNNER_TEMP/gcovr"
+          export PATH="$RUNNER_TEMP/gcovr/bin:$PATH"
+          python -m pip install --disable-pip-version-check --index-url https://pypi.org/simple gcovr==8.4
+          test "$(gcov --version | sed -n '1p')" = "$(cat coverage-download/gcov-version.txt)"
+          rc=0
+          python -B /workspace/source/.github/ci/coverage.py report \
+            --source /workspace/source --selection coverage-selection/selection.json \
+            --shard coverage-shard --output coverage-report --execution-result "$EXECUTION_RESULT" || rc=$?
+          if python -c 'import json; assert json.load(open("coverage-report/summary.json"))["coverage"]'; then
+            echo 'report_ready=true' >> "$GITHUB_OUTPUT"
+          fi
+          exit "$rc"
+      - id: report
+        name: Upload the downloadable host coverage report
+        if: always() && steps.collect.outputs.report_ready == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.COVERAGE_KEY }}-report
+          path: |
+            coverage-report/html/
+            coverage-report/coverage.xml
+            coverage-report/gcovr-summary.json
+            coverage-report/summary.json
+            coverage-report/summary.md
+          if-no-files-found: error
+          retention-days: 14
+      - id: diagnostics
+        name: Upload coverage diagnostics and raw profiles
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.COVERAGE_KEY }}-diagnostics
+          path: |
+            coverage-report/*.log
+            coverage-report/profiles.tar.gz
+            coverage-report/summary.json
+            coverage-report/summary.md
+          if-no-files-found: warn
+          retention-days: 14
+      - name: Publish the result and artifact links
+        if: always()
+        env:
+          COVERAGE_REPORT_URL: ${{ steps.report.outputs.artifact-url }}
+          COVERAGE_DIAGNOSTICS_URL: ${{ steps.diagnostics.outputs.artifact-url }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -f coverage-report/summary.md ]; then
+            cat coverage-report/summary.md >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo 'No coverage result was produced; see the build or execution logs.' >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [ -n "$COVERAGE_REPORT_URL" ]; then
+            printf '\n[Download host coverage report (ZIP)](%s)\n' "$COVERAGE_REPORT_URL" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [ -n "$COVERAGE_DIAGNOSTICS_URL" ]; then
+            printf '\n[Download diagnostics and raw profiles](%s)\n' "$COVERAGE_DIAGNOSTICS_URL" >> "$GITHUB_STEP_SUMMARY"
+          fi
