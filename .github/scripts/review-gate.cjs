@@ -2,7 +2,7 @@
 
 const {createHmac, timingSafeEqual} = require('node:crypto');
 const modules = require('../review-modules.json');
-const CHECK = 'PCCL Review Gate';
+const CHECK = 'sailSHMEM Review Gate';
 const SIGNALS = ['.github/workflows/review-event.yml', '.github/workflows/review-event-backup.yml'];
 const QUEUE_SIGNAL = '.github/workflows/review-queue-event.yml';
 const STATE = 'workflow/review';
