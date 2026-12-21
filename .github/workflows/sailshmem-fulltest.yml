@@ -32,7 +32,7 @@ concurrency:
 
 env:
   VALIDATION_IMAGE: download.t-head.cn/docker_release/ppu:sdk2.2.2-hggcrt3-ubuntu24.04-py312-20261210
-  NAS_ROOT: /wl_nas/devops/${{ github.run_id }}-${{ github.run_attempt }}
+  NAS_ROOT: /wl_nas/github/comm/${{ github.run_id }}-${{ github.run_attempt }}
 
 jobs:
   origin:
@@ -219,7 +219,9 @@ jobs:
             privileged: true
             host_network: true
             dns_policy: ClusterFirstWithHostNet
-          host_volumes: /dev/infiniband:/dev/infiniband
+          host_volumes: >-
+            /dev/infiniband:/dev/infiniband,
+            /wl_nas/github/comm/${{ github.run_id }}-${{ github.run_attempt }}:/mnt/wl_nas/github/comm/${{ github.run_id }}-${{ github.run_attempt }}:rw
           setup_command: |
             cd /workspace/source
             source .github/ci/setup-worker.sh '${{ matrix.profile }}' '${{ needs.origin.outputs.source_sha }}' \

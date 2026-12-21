@@ -22,8 +22,12 @@ class SanityTests(unittest.TestCase):
         root = DATA.parents[2]
         for name in ('source-sanity.yml', 'sailshmem-fulltest.yml'):
             text = (root / '.github/workflows' / name).read_text()
-            self.assertIn('/wl_nas/devops/${{ github.run_id }}-${{ github.run_attempt }}', text)
-            self.assertNotIn('/wl_nas/devops/sailshmem', text)
+            run = '${{ github.run_id }}-${{ github.run_attempt }}'
+            self.assertIn(f'/wl_nas/github/comm/{run}', text)
+            self.assertNotIn('/wl_nas/github/comm/sailshmem', text)
+            self.assertNotIn('- /wl_nas/github/comm:/wl_nas/github/comm:rw', text)
+            worker = f'/wl_nas/github/comm/{run}:/mnt/wl_nas/github/comm/{run}:rw'
+            self.assertEqual(text.count(worker), text.count('uses: t-head/ci-infra/cluster-run@main'))
 
     def test_fulltest_is_dispatched_by_for_test_artifact(self):
         root = DATA.parents[2]

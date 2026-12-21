@@ -9,7 +9,7 @@ gate waits for an eligible account. An existing classification survives later
 pushes. Retargeting the PR starts a new classification. Manage additional
 requests and cancellations in the **Reviewers** sidebar.
 
-**PCCL Review Gate** requires every invited roster member to approve the
+**sailSHMEM Review Gate** requires every invited roster member to approve the
 current commit. The minimum coverage is two distinct roster members, including
 an invited Maintainer from any module. An eligible author who maintains an
 affected module covers the Maintainer slot. At least one other member must
@@ -57,7 +57,7 @@ to `main`.
 Use an open PR that contains the deployed review relays to verify invitations,
 current-commit approval, dismissal, and refresh after a push. Verify that the
 status comes from GitHub Actions and select GitHub Actions as the expected
-source for **PCCL Review Gate** in the **sailSHMEM module review** ruleset.
+source for **sailSHMEM Review Gate** in the **sailSHMEM module review** ruleset.
 
 ### Optional merge queue
 
@@ -66,5 +66,5 @@ merge queue on `main` with build concurrency and merge group size both set to
 one. The gate checks the queued candidate against the PR's current reviews and
 repository access. Review events also refresh the pending merge candidate.
 Verify that each required organization check reports on merge-group commits,
-along with **sailSHMEM Tests Gate** and **PCCL Review Gate**,
+along with **sailSHMEM Tests Gate** and **sailSHMEM Review Gate**,
 before requiring the queue.

@@ -222,7 +222,7 @@ jobs:
       - name: Create a fresh run-owned result directory
         id: results
         run: |
-          root='/wl_nas/devops/${{ github.run_id }}-${{ github.run_attempt }}'
+          root='/wl_nas/github/comm/${{ github.run_id }}-${{ github.run_attempt }}'
           mkdir -p "$root"
           dir=$(mktemp -d "$root/sanity-${{ matrix.platform }}.XXXXXX")
           echo "directory=$dir" >> "$GITHUB_OUTPUT"
@@ -243,7 +243,9 @@ jobs:
             privileged: true
             host_network: true
             dns_policy: ClusterFirstWithHostNet
-          host_volumes: /dev/infiniband:/dev/infiniband
+          host_volumes: >-
+            /dev/infiniband:/dev/infiniband,
+            /wl_nas/github/comm/${{ github.run_id }}-${{ github.run_attempt }}:/mnt/wl_nas/github/comm/${{ github.run_id }}-${{ github.run_attempt }}:rw
           setup_command: |
             cd /workspace/source
             source .github/ci/setup-worker.sh '${{ matrix.platform }}' '${{ needs.access.outputs.revision }}'
