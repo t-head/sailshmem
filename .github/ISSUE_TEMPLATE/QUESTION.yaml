@@ -5,6 +5,15 @@ type: Task
 body:
   - type: markdown
     attributes:
+      value: 'Keep the `[Question]: ` prefix and add a short summary to the title.'
+  - type: input
+    id: area
+    attributes:
+      label: Affected module or path
+      description: Enter one [module key](https://github.com/t-head/sailshmem/blob/main/.github/review-modules.json) or a repository-relative file path to help assign this issue. Leave blank if unsure.
+      placeholder: e.g. build or CMakeLists.txt
+  - type: markdown
+    attributes:
       value: |
         Use this form for usage questions or troubleshooting when you are unsure whether the cause is configuration or a bug.
         For a reproducible failure with clear expected and actual behavior, use the Bug report form.

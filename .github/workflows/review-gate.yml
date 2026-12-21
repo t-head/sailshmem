@@ -1,12 +1,14 @@
 name: Refresh sailSHMEM review gate
 
 on:
+  issues:
+    types: [opened, edited, closed, reopened, deleted, transferred]
   workflow_run:
     workflows: [sailSHMEM review activity, sailSHMEM backup review activity, sailSHMEM merge queue activity]
     types: [completed]
   push:
     branches: [main]
-    paths: ['.github/review-modules.json', '.github/scripts/review-gate.cjs']
+    paths: ['.github/review-modules.json', '.github/scripts/review-gate.cjs', '.github/scripts/issue-policy.cjs']
   schedule:
     - cron: '7,22,37,52 * * * *'
   repository_dispatch:
@@ -20,6 +22,7 @@ on:
 
 permissions:
   contents: read
+  issues: read
   pull-requests: read
 
 jobs:

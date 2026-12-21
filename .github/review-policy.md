@@ -22,6 +22,15 @@ PRs, and scheduled runs recheck repository access every 15 minutes. After an
 access change, a maintainer can send the `review-eligibility-changed` repository
 dispatch event for an immediate refresh.
 
+The same gate also requires at least one open issue. It checks the
+[title format](../CONTRIBUTING.md#opening-an-issue) of every open issue linked
+in the Development sidebar or referenced in the PR description. It recognizes
+`#123`, `owner/repo#123` and GitHub issue URLs outside HTML comments.
+Closed issues and references to other PRs do not count. Local title changes,
+closures and reopenings refresh affected PRs. For sidebar-only link changes
+or updates in another repository, use the scheduled or manual refresh.
+The separate organization link check may also need a rerun after a sidebar edit.
+
 The workflow signs reviewer assignments and rotation stored on the
 `workflow/review` branch. Use a separate head
 commit for each open PR. To update a review notification workflow, change one

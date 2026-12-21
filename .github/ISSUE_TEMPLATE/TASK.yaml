@@ -5,6 +5,15 @@ type: Task
 body:
   - type: markdown
     attributes:
+      value: 'Keep the `[Task]: ` prefix and add a short summary to the title.'
+  - type: input
+    id: area
+    attributes:
+      label: Affected module or path
+      description: Enter one [module key](https://github.com/t-head/sailshmem/blob/main/.github/review-modules.json) or a repository-relative file path to help assign this issue. Leave blank if unsure.
+      placeholder: e.g. build or CMakeLists.txt
+  - type: markdown
+    attributes:
       value: |
         Use this form to track implementation, testing, documentation, refactoring, or maintenance work.
         To propose a new capability or improvement, use the Feature request form.
