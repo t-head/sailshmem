@@ -1172,23 +1172,19 @@ nvshmemi_gpu_rdxn_threadgroup_zcopy_get_bar_direct(nvshmem_team_t team, TYPE *de
     int i;
     int my_active_set_pe = teami->my_pe;
 
-    base = (char *)((void *)__ldg(
-        (const long long unsigned *)nvshmemi_device_state_d.peer_heap_base_p2p +
-        nvshmemi_device_state_d.mype));
+    base = (char *)sailshmemi_peer_heap_base_p2p(nvshmemi_device_state_d.mype);
     src_offset = ((char *)source - base);
 
     next_rank = nvshmemi_team_translate_pe_to_team_world_wrap(teami, my_active_set_pe + 1);
     next_offset = src_offset;
-    peer_base = (char *)((void *)__ldg(
-        (const long long unsigned *)nvshmemi_device_state_d.peer_heap_base_p2p + next_rank));
+    peer_base = (char *)sailshmemi_peer_heap_base_p2p(next_rank);
     peer_source = peer_base + next_offset;
     gpu_linear_reduce_threadgroup<TYPE, OP, SCOPE>((void *)source, peer_source, dest, nreduce);
 
     for (i = 2; i < teami->size; i++) {
         next_rank = nvshmemi_team_translate_pe_to_team_world_wrap(teami, my_active_set_pe + i);
         next_offset = src_offset;
-        peer_base = (char *)((void *)__ldg(
-            (const long long unsigned *)nvshmemi_device_state_d.peer_heap_base_p2p + next_rank));
+        peer_base = (char *)sailshmemi_peer_heap_base_p2p(next_rank);
         peer_source = peer_base + next_offset;
         gpu_linear_reduce_threadgroup<TYPE, OP, SCOPE>(dest, peer_source, dest, nreduce);
     }

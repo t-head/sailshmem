@@ -46,8 +46,7 @@ And hence the data may not be visible after the barrier operation.
 template <typename T>
 __device__ NVSHMEMI_DEVICE_ALWAYS_INLINE void nvshmemi_signal_for_barrier(T *dest, const T value,
                                                                           int pe) {
-    const void *peer_base_addr =
-        (void *)__ldg((const long long unsigned *)nvshmemi_device_state_d.peer_heap_base_p2p + pe);
+    const void *peer_base_addr = sailshmemi_peer_heap_base_p2p(pe);
 #if LE_HW_SW_REQUIREMENTS_MET && defined(CFT_HANDLES_ENABLED)
     const size_t required_smem_size =
         static_cast<size_t>(CFT_HANDLE_TX_SIZE) * blockDim.x * blockDim.y * blockDim.z;
@@ -90,8 +89,7 @@ __device__ NVSHMEMI_DEVICE_ALWAYS_INLINE void nvshmemi_signal_for_barrier(T *des
    is incremented so waiters can compare against an expected count. */
 template <typename T>
 __device__ NVSHMEMI_DEVICE_ALWAYS_INLINE void nvshmemi_atomic_inc_for_barrier(T *dest, int pe) {
-    const void *peer_base_addr =
-        (void *)__ldg((const long long unsigned *)nvshmemi_device_state_d.peer_heap_base_p2p + pe);
+    const void *peer_base_addr = sailshmemi_peer_heap_base_p2p(pe);
     if (nvshmemi_use_ldst_path()) {
         volatile T *dest_actual =
             (volatile T *)((char *)(peer_base_addr) +
