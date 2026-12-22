@@ -1,0 +1,13 @@
+{
+  "data": {
+    "base": "release/v2.3.0",
+    "affected": [
+      "workflow"
+    ],
+    "defaults": [
+      341341178,
+      340491409
+    ]
+  },
+  "signature": "376d442ff52a4d6015978008fe5f1d06b6cfad1c32559ff75f185af411dc564b"
+}
