@@ -1,0 +1,15 @@
+{
+  "data": {
+    "base": "main",
+    "affected": [
+      "collectives",
+      "other",
+      "runtime-local"
+    ],
+    "defaults": [
+      341341178,
+      333277982
+    ]
+  },
+  "signature": "780e85892f789ac178c0cb5d4c14f816cadb1b354ec48f0b042c8940ac5ab49d"
+}
