@@ -86,8 +86,8 @@ GitHub result artifacts contain only `results.jsonl`; JUnit and per-case logs re
 Every case also records the `UploadResult.suite` from its source file in
 `results.jsonl`: `sailSHMEM_shm_func`, `sailSHMEM_perf_icn`,
 `sailSHMEM_shm_perf_rdma`, `sailSHMEM_eic_func`, or `sailSHMEM_eic_perf_rdma`.
-Results remain under `/wl_nas/devops/<run>-<attempt>/results` on the runner,
-and `/mnt/wl_nas/devops/<run>-<attempt>/results` in the cluster container.
+Results remain under `/wl_nas/github/comm/<run>-<attempt>/results` on the runner,
+and `/mnt/wl_nas/github/comm/<run>-<attempt>/results` in the cluster container.
 The NAS directory is the comm-agent input for subsequent parsing and ES
 reporting. Each fulltest case also retains `<case_id>.out` and `<case_id>.err`;
 performance is parsed only from `.out`, and `results.jsonl` records the relative
