@@ -39,6 +39,8 @@ class SanityTests(unittest.TestCase):
         self.assertNotIn('cron:', fulltest)
         self.assertNotIn('uses: ./.github/workflows/build-packages.yml', fulltest)
         self.assertIn('artifact-ids: ${{ inputs.build_artifact_id }}', fulltest)
+        self.assertIn('uses: actions/download-artifact@v8', fulltest)
+        self.assertIn('digest-mismatch: error', fulltest)
         self.assertIn('needs: [origin, prepare]', fulltest)
         self.assertIn('run_id: ${{ steps.origin.outputs.run_id }}', fulltest)
         self.assertEqual(fulltest.count('needs.origin.outputs.run_id'), 2)
