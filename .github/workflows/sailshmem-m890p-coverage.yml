@@ -119,6 +119,7 @@ jobs:
           root='${{ env.COVERAGE_ROOT }}'
           mkdir -p "$root"
           directory=$(mktemp -d "$root/m890p.XXXXXX")
+          mkdir -p "$directory/results"
           echo "directory=$directory" >> "$GITHUB_OUTPUT"
           echo "uid=$(id -u)" >> "$GITHUB_OUTPUT"
           echo "gid=$(id -g)" >> "$GITHUB_OUTPUT"
@@ -149,7 +150,6 @@ jobs:
             cd /workspace/source
             umask 022
             shared='/mnt${{ steps.results.outputs.directory }}'
-            mkdir -p "$shared/results"
             status=0
             bash .github/ci/test.sh m890p "$shared/results" \
               '${{ steps.results.outputs.uid }}' '${{ steps.results.outputs.gid }}' || status=$?
