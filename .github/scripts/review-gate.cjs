@@ -133,12 +133,18 @@ async function invalidate(github, context, target, publish) {
   }
 }
 
-function classify(files) {
+function isGitHubPath(path) {
+  return path?.startsWith('.github/');
+}
+
+function classify(files, {excludeGitHub = false} = {}) {
   const patterns = Object.entries(modules).map(([module, spec]) =>
     [module, spec.paths.map(pattern => new RegExp(pattern))]);
   const counts = new Map();
   for (const {filename, previous_filename} of files) {
-    const paths = [filename, previous_filename].filter(Boolean);
+    const paths = [filename, previous_filename].filter(path =>
+      path && !(excludeGitHub && isGitHubPath(path)));
+    if (!paths.length) continue;
     const matched = patterns.filter(([, rules]) => rules.some(rule => paths.some(path => rule.test(path))));
     for (const [module] of matched.length ? matched : [['other']]) {
       counts.set(module, (counts.get(module) || 0) + 1);
@@ -146,6 +152,20 @@ function classify(files) {
   }
   return [...counts].sort(([a, ac], [b, bc]) => bc - ac || a.localeCompare(b))
     .map(([module]) => module);
+}
+
+function reviewPlan(files) {
+  // Keep ownership and maintainer credit based on the full change.
+  const affected = classify(files);
+  const touchesGitHub = files.some(({filename, previous_filename}) =>
+    isGitHubPath(filename) || isGitHubPath(previous_filename));
+  if (!touchesGitHub) return {affected, reviewerModules: affected.slice(0, 2)};
+
+  // Reserve one slot for the check-in rotation. Rank the other slot using
+  // only paths outside .github, including either side of a rename.
+  const outside = classify(files, {excludeGitHub: true});
+  const reviewerModules = ['checkin', ...outside.filter(module => module !== 'checkin')];
+  return {affected, reviewerModules: reviewerModules.slice(0, 2)};
 }
 
 function rotations(candidates, previous, author) {
@@ -319,16 +339,15 @@ async function refresh(github, context, core, target, publish, stateKey) {
           !samePR(pr, (await github.rest.pulls.get(params)).data)) {
         throw new Error('The PR changed or GitHub did not return the complete file list');
       }
-      const affected = classify(files);
-      const primary = affected.slice(0, 2);
-      const owner = modules[primary[0]].maintainer;
+      const {affected, reviewerModules} = reviewPlan(files);
+      const owner = modules[affected[0]].maintainer;
       const defaults = owner === author ? [] : [owner];
       if (!await user(owner)) {
         await hold('The primary module maintainer needs repository Write access');
         return;
       }
       const chosen = {};
-      for (const module of primary) {
+      for (const module of reviewerModules) {
         const candidates = rotations(modules[module].reviewers, state.rotation[module], author);
         for (const candidate of candidates) {
           if (await user(candidate)) {
@@ -425,4 +444,6 @@ async function refresh(github, context, core, target, publish, stateKey) {
   }
 }
 
-module.exports = {refresh, identify, classify, rotations, invitations, latestReviews, verdict, targets, invalidate, publisher};
+module.exports = {
+  refresh, identify, classify, reviewPlan, rotations, invitations, latestReviews, verdict, targets, invalidate, publisher,
+};
