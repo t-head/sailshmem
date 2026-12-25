@@ -167,7 +167,7 @@ def collect(source, build, output):
     (output / 'html').mkdir()
     args = ['gcovr', '--config', os.devnull, '--root', str(source),
             '--filter', re.escape(str(source / 'src/host')) + '/',
-            '--gcov-executable', 'gcov --relative-only',
+            '--gcov-executable', f'gcov --relative-only --source-prefix {source}',
             '--gcov-suspicious-hits-threshold', str(SUSPICIOUS_HITS_THRESHOLD),
             '--exclude', r'.*\.(cu|cuh)$', '--html-details', str(output / 'html/index.html'),
             '--cobertura', str(output / 'coverage.xml'),

@@ -62,6 +62,41 @@ class CoverageTests(unittest.TestCase):
             self.assertEqual(metrics['lines'], {'covered': 5, 'total': 10, 'percent': 50.0})
             self.assertEqual(metrics['functions'], {'covered': 3, 'total': 6})
 
+    def test_collect_preserves_absolute_host_sources_with_source_prefix(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            source = root / 'source'
+            host = source / 'src/host/init'
+            host.mkdir(parents=True)
+            (host / 'init.cpp').touch()
+            build = source / 'build'
+            profiles = build / 'src/host'
+            profiles.mkdir(parents=True)
+            (profiles / 'init.gcno').write_bytes(b'notes')
+            (profiles / 'init.gcda').write_bytes(b'counters')
+            output = root / 'report'
+            output.mkdir()
+            commands = []
+
+            def fake_command(args, log, cwd, timeout):
+                commands.append(args)
+                (output / 'coverage.xml').write_text(
+                    '<coverage lines-valid="10" lines-covered="5" branches-valid="4" branches-covered="2">'
+                    '<packages><package><classes><class filename="src/host/init/init.cpp"/>'
+                    '</classes></package></packages></coverage>')
+                (output / 'gcovr-summary.json').write_text(
+                    '{"function_covered": 3, "function_total": 6}')
+                return 0
+
+            with patch.object(coverage, 'command', side_effect=fake_command):
+                metrics = coverage.collect(source, build, output)
+
+            args = commands[0]
+            executable = args[args.index('--gcov-executable') + 1]
+            self.assertEqual(executable, f'gcov --relative-only --source-prefix {source}')
+            self.assertEqual(metrics['profiles'], {'notes': 1, 'counters': 1})
+            self.assertEqual(metrics['lines']['covered'], 5)
+
     def test_result_reconciliation_rejects_missing_cases(self):
         with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, {'GITHUB_SHA': 'b' * 40}):
             root = Path(temp)
