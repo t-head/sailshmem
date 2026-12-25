@@ -1051,8 +1051,7 @@ template __device__ void nvshmemi_fence<NVSHMEMI_THREADGROUP_BLOCK>(int pe,
 template <typename T>
 __device__ NVSHMEMI_DEVICE_ALWAYS_INLINE T
 nvshmemi_g(const T *source, int pe, nvshmemx_qp_handle_t qp_index = NVSHMEMX_QP_DEFAULT) {
-    const void *peer_base_addr =
-        (void *)__ldg((const long long unsigned *)nvshmemi_device_state_d.peer_heap_base_p2p + pe);
+    const void *peer_base_addr = sailshmemi_peer_heap_base_p2p(pe);
     if (nvshmemi_peer_reachable(peer_base_addr)) {
         T *source_actual = (T *)((char *)(peer_base_addr) +
                                  ((char *)source - (char *)(nvshmemi_device_state_d.heap_base)));
@@ -1067,8 +1066,7 @@ __device__ NVSHMEMI_DEVICE_ALWAYS_INLINE void nvshmemi_get_nbi(
     T *dest, const T *source, size_t nelems, int pe,
     nvshmemx_qp_handle_t qp_index = NVSHMEMX_QP_DEFAULT) {
     nvshmemi_threadgroup_sync<SCOPE>();
-    void *peer_base_addr =
-        (void *)__ldg((const long long unsigned *)nvshmemi_device_state_d.peer_heap_base_p2p + pe);
+    void *peer_base_addr = sailshmemi_peer_heap_base_p2p(pe);
     if (nvshmemi_peer_reachable(peer_base_addr) &&
         !nvshmemi_is_le_supported_and_prioritized(
                               pe, nelems * sizeof(T), SCOPE, source, dest)) {
@@ -1106,8 +1104,7 @@ __device__ NVSHMEMI_DEVICE_ALWAYS_INLINE void nvshmemi_get(
     T *dest, const T *source, size_t nelems, int pe,
     nvshmemx_qp_handle_t qp_index = NVSHMEMX_QP_DEFAULT) {
     nvshmemi_threadgroup_sync<SCOPE>();
-    void *peer_base_addr =
-        (void *)__ldg((const long long unsigned *)nvshmemi_device_state_d.peer_heap_base_p2p + pe);
+    void *peer_base_addr = sailshmemi_peer_heap_base_p2p(pe);
     if (nvshmemi_peer_reachable(peer_base_addr) &&
         !nvshmemi_is_le_supported_and_prioritized(
                               pe, nelems * sizeof(T), SCOPE, source, dest)) {
@@ -1147,8 +1144,7 @@ __device__ NVSHMEMI_DEVICE_ALWAYS_INLINE void nvshmemi_get(
 template <typename T>
 __device__ NVSHMEMI_DEVICE_ALWAYS_INLINE void nvshmemi_p(
     T *dest, const T value, int pe, nvshmemx_qp_handle_t qp_index = NVSHMEMX_QP_DEFAULT) {
-    const void *peer_base_addr =
-        (void *)__ldg((const long long unsigned *)nvshmemi_device_state_d.peer_heap_base_p2p + pe);
+    const void *peer_base_addr = sailshmemi_peer_heap_base_p2p(pe);
     if (nvshmemi_peer_reachable(peer_base_addr)) {
         T *dest_actual = (T *)((char *)(peer_base_addr) +
                                ((char *)dest - (char *)(nvshmemi_device_state_d.heap_base)));
@@ -1162,8 +1158,7 @@ template <typename T, threadgroup_t SCOPE>
 __device__ NVSHMEMI_DEVICE_ALWAYS_INLINE void nvshmemii_put_nbi(
     T *dest, const T *source, size_t nelems, int pe,
     nvshmemx_qp_handle_t qp_index = NVSHMEMX_QP_DEFAULT) {
-    void *peer_base_addr =
-        (void *)__ldg((const long long unsigned *)nvshmemi_device_state_d.peer_heap_base_p2p + pe);
+    void *peer_base_addr = sailshmemi_peer_heap_base_p2p(pe);
     if (nvshmemi_peer_reachable(peer_base_addr) &&
         !nvshmemi_is_le_supported_and_prioritized(pe, nelems * sizeof(T), SCOPE, dest, source)) {
         char *dest_actual =
@@ -1201,8 +1196,7 @@ template <typename T, threadgroup_t SCOPE>
 __device__ NVSHMEMI_DEVICE_ALWAYS_INLINE void sailshmemi_put_nbi_threadgroup_with_ep_hint(
     T *dest, const T *source, size_t nelems, int pe, int ep_idx, uint8_t ep_hint) {
     nvshmemi_threadgroup_sync<SCOPE>();
-    void *peer_base_addr =
-        (void *)__ldg((const long long unsigned *)nvshmemi_device_state_d.peer_heap_base_p2p + pe);
+    void *peer_base_addr = sailshmemi_peer_heap_base_p2p(pe);
     if (nvshmemi_peer_reachable(peer_base_addr) &&
         !nvshmemi_is_le_supported_and_prioritized(pe, nelems * sizeof(T), SCOPE, dest, source)) {
         char *dest_actual =
@@ -1237,8 +1231,7 @@ __device__ NVSHMEMI_DEVICE_ALWAYS_INLINE void nvshmemi_put(
     T *dest, const T *source, size_t nelems, int pe,
     nvshmemx_qp_handle_t qp_index = NVSHMEMX_QP_DEFAULT) {
     nvshmemi_threadgroup_sync<SCOPE>();
-    void *peer_base_addr =
-        (void *)__ldg((const long long unsigned *)nvshmemi_device_state_d.peer_heap_base_p2p + pe);
+    void *peer_base_addr = sailshmemi_peer_heap_base_p2p(pe);
     if (nvshmemi_peer_reachable(peer_base_addr) &&
         !nvshmemi_is_le_supported_and_prioritized(pe, nelems * sizeof(T), SCOPE, dest, source)) {
         char *dest_actual =
@@ -1268,8 +1261,7 @@ __device__ NVSHMEMI_DEVICE_ALWAYS_INLINE void nvshmemi_put(
 __device__ NVSHMEMI_DEVICE_ALWAYS_INLINE void nvshmemi_signal_op(
     uint64_t *sig_addr, uint64_t signal, int sig_op, int pe,
     nvshmemx_qp_handle_t qp_index = NVSHMEMX_QP_DEFAULT) {
-    const void *peer_base_addr =
-        (void *)__ldg((const long long unsigned *)nvshmemi_device_state_d.peer_heap_base_p2p + pe);
+    const void *peer_base_addr = sailshmemi_peer_heap_base_p2p(pe);
 #if LE_HW_SW_REQUIREMENTS_MET && defined(CFT_HANDLES_ENABLED)
     const size_t required_smem_size =
         static_cast<size_t>(CFT_HANDLE_TX_SIZE) * blockDim.x * blockDim.y * blockDim.z;
@@ -1301,8 +1293,7 @@ __device__ NVSHMEMI_DEVICE_ALWAYS_INLINE void nvshmemi_signal_op(
 
 __device__ NVSHMEMI_DEVICE_ALWAYS_INLINE void sailshmemi_signal_op_with_ep(
     uint64_t *sig_addr, uint64_t signal, int sig_op, int pe, int ep_idx) {
-    const void *peer_base_addr =
-        (void *)__ldg((const long long unsigned *)nvshmemi_device_state_d.peer_heap_base_p2p + pe);
+    const void *peer_base_addr = sailshmemi_peer_heap_base_p2p(pe);
 #if LE_HW_SW_REQUIREMENTS_MET && defined(CFT_HANDLES_ENABLED)
     const size_t required_smem_size =
         static_cast<size_t>(CFT_HANDLE_TX_SIZE) * blockDim.x * blockDim.y * blockDim.z;
@@ -1337,8 +1328,7 @@ __device__ NVSHMEMI_DEVICE_ALWAYS_INLINE void nvshmemii_put_signal(
     T *dest, const T *source, size_t nelems, uint64_t *sig_addr, uint64_t signal, int sig_op,
     int pe, bool is_nbi, nvshmemx_qp_handle_t qp_index = NVSHMEMX_QP_DEFAULT) {
     int myIdx = nvshmemi_thread_id_in_threadgroup<SCOPE>();
-    void *peer_base_addr =
-        (void *)__ldg((const long long unsigned *)nvshmemi_device_state_d.peer_heap_base_p2p + pe);
+    void *peer_base_addr = sailshmemi_peer_heap_base_p2p(pe);
     if (nvshmemi_peer_reachable(peer_base_addr) &&
         !nvshmemi_is_le_supported_and_prioritized(pe, nelems * sizeof(T), SCOPE, dest, source)) {
         char *dest_actual =
@@ -1403,8 +1393,8 @@ __device__ NVSHMEMI_DEVICE_ALWAYS_INLINE void *nvshmemi_mc_ptr(nvshmemi_team_t *
     ptrdiff_t offset = (char *)ptr - (char *)nvshmemi_device_state_d.heap_base;
     if (ptr >= nvshmemi_device_state_d.heap_base && offset < nvshmemi_device_state_d.heap_size &&
         team->nvls_rsc_base_ptr != NULL) {
-        void *mc_addr = (void *)__ldg((const long long unsigned *)team->nvls_rsc_base_ptr);
-        if (mc_addr != NULL) mc_addr = (void *)((char *)mc_addr + offset);
+        size_t mc_raw = __ldg((const size_t *)team->nvls_rsc_base_ptr);
+        void *mc_addr = mc_raw ? (void *)((char *)__cvta_global_to_generic(mc_raw) + offset) : NULL;
         return mc_addr;
     } else
         return NULL;
@@ -1415,8 +1405,7 @@ __device__ NVSHMEMI_DEVICE_ALWAYS_INLINE void *nvshmemi_ptr(const void *ptr, int
         ptrdiff_t offset = (char *)ptr - (char *)nvshmemi_device_state_d.heap_base;
 
         if (offset < nvshmemi_device_state_d.heap_size) {
-            void *peer_addr = (void *)__ldg(
-                (const long long unsigned *)nvshmemi_device_state_d.peer_heap_base_p2p + pe);
+            void *peer_addr = sailshmemi_peer_heap_base_p2p(pe);
             if (peer_addr != NULL) peer_addr = (void *)((char *)peer_addr + offset);
             return peer_addr;
         }

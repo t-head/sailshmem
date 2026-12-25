@@ -341,8 +341,7 @@ NVSHMEMI_DEVICE_PREFIX NVSHMEMI_DEVICE_ALWAYS_INLINE void nvshmem_getmem_nbi(voi
 #define NVSHMEM_TYPE_IPUT(NAME, TYPE)                                                             \
     NVSHMEMI_DEVICE_PREFIX NVSHMEMI_DEVICE_ALWAYS_INLINE void nvshmem_##NAME##_iput(              \
         TYPE *dest, const TYPE *source, ptrdiff_t dst, ptrdiff_t sst, size_t nelems, int pe) {    \
-        void *peer_base_addr = (void *)__ldg(                                                     \
-            (const long long unsigned *)nvshmemi_device_state_d.peer_heap_base_p2p + pe);         \
+        void *peer_base_addr = sailshmemi_peer_heap_base_p2p(pe);                                 \
         if (peer_base_addr) {                                                                     \
             TYPE *dest_actual;                                                                    \
             dest_actual = (TYPE *)((char *)(peer_base_addr) +                                     \
@@ -363,8 +362,7 @@ NVSHMEMI_REPT_FOR_STANDARD_RMA_TYPES(NVSHMEM_TYPE_IPUT)
 #define NVSHMEM_IPUTSIZE(NAME, type)                                                           \
     NVSHMEMI_DEVICE_PREFIX NVSHMEMI_DEVICE_ALWAYS_INLINE void nvshmem_iput##NAME(              \
         void *dest, const void *source, ptrdiff_t dst, ptrdiff_t sst, size_t nelems, int pe) { \
-        void *peer_base_addr = (void *)__ldg(                                                  \
-            (const long long unsigned *)nvshmemi_device_state_d.peer_heap_base_p2p + pe);      \
+        void *peer_base_addr = sailshmemi_peer_heap_base_p2p(pe);                              \
         if (peer_base_addr) {                                                                  \
             char *dest_actual;                                                                 \
             dest_actual = ((char *)(peer_base_addr) +                                          \
@@ -385,8 +383,7 @@ NVSHMEMI_REPT_FOR_SIZES_WITH_TYPE(NVSHMEM_IPUTSIZE)
 #define NVSHMEM_TYPE_IGET(Name, TYPE)                                                          \
     NVSHMEMI_DEVICE_PREFIX NVSHMEMI_DEVICE_ALWAYS_INLINE void nvshmem_##Name##_iget(           \
         TYPE *dest, const TYPE *source, ptrdiff_t dst, ptrdiff_t sst, size_t nelems, int pe) { \
-        void *peer_base_addr = (void *)__ldg(                                                  \
-            (const long long unsigned *)nvshmemi_device_state_d.peer_heap_base_p2p + pe);      \
+        void *peer_base_addr = sailshmemi_peer_heap_base_p2p(pe);                              \
         if (peer_base_addr) {                                                                  \
             TYPE *source_actual;                                                               \
             source_actual =                                                                    \
@@ -408,8 +405,7 @@ NVSHMEMI_REPT_FOR_STANDARD_RMA_TYPES(NVSHMEM_TYPE_IGET)
 #define NVSHMEM_IGETSIZE(Name, TYPE)                                                           \
     NVSHMEMI_DEVICE_PREFIX NVSHMEMI_DEVICE_ALWAYS_INLINE void nvshmem_iget##Name(              \
         void *dest, const void *source, ptrdiff_t dst, ptrdiff_t sst, size_t nelems, int pe) { \
-        void *peer_base_addr = (void *)__ldg(                                                  \
-            (const long long unsigned *)nvshmemi_device_state_d.peer_heap_base_p2p + pe);      \
+        void *peer_base_addr = sailshmemi_peer_heap_base_p2p(pe);                              \
         if (peer_base_addr) {                                                                  \
             char *source_actual;                                                               \
             source_actual = ((char *)(peer_base_addr) +                                        \
@@ -738,8 +734,7 @@ NVSHMEMI_DEVICE_PREFIX NVSHMEMI_DEVICE_ALWAYS_INLINE void nvshmem_fence() {
 #define NVSHMEMI_TYPE_ATOMIC_FETCH_ADD(Prefix, Name, Type)                                      \
     NVSHMEMI_DEVICE_PREFIX NVSHMEMI_DEVICE_ALWAYS_INLINE Type                                    \
         nvshmem##Prefix##_##Name##_atomic_fetch_add(Type *target, Type value, int pe) {          \
-        void *peer_base_addr = (void *)__ldg(                                                    \
-            (const unsigned long long *)nvshmemi_device_state_d.peer_heap_base_p2p + pe);        \
+        void *peer_base_addr = sailshmemi_peer_heap_base_p2p(pe);                                \
         if (nvshmemi_use_ldst_atomics_path()) {         \
             Type *target_actual =                                                                \
                 (Type *)((char *)peer_base_addr +                                                \
@@ -757,8 +752,7 @@ NVSHMEMI_DEVICE_PREFIX NVSHMEMI_DEVICE_ALWAYS_INLINE void nvshmem_fence() {
 #define NVSHMEMI_TYPE_ATOMIC_FETCH_ADD_CAST(Prefix, Name, Type, subType)                        \
     NVSHMEMI_DEVICE_PREFIX NVSHMEMI_DEVICE_ALWAYS_INLINE Type                                    \
         nvshmem##Prefix##_##Name##_atomic_fetch_add(Type *target, Type value, int pe) {          \
-        void *peer_base_addr = (void *)__ldg(                                                    \
-            (const unsigned long long *)nvshmemi_device_state_d.peer_heap_base_p2p + pe);        \
+        void *peer_base_addr = sailshmemi_peer_heap_base_p2p(pe);                                \
         if (nvshmemi_use_ldst_atomics_path()) {         \
             Type *target_actual =                                                                \
                 (Type *)((char *)peer_base_addr +                                                \
@@ -823,8 +817,7 @@ NVSHMEM_TYPE_ATOMIC_ADD_EMULATE(size, size_t)
 #define NVSHMEM_TYPE_ATOMIC_FETCH_INC(Name, Type)                                                \
     NVSHMEMI_DEVICE_PREFIX NVSHMEMI_DEVICE_ALWAYS_INLINE Type nvshmem_##Name##_atomic_fetch_inc( \
         Type *target, int pe) {                                                                  \
-        void *peer_base_addr = (void *)__ldg(                                                    \
-            (const unsigned long long *)nvshmemi_device_state_d.peer_heap_base_p2p + pe);        \
+        void *peer_base_addr = sailshmemi_peer_heap_base_p2p(pe);                                \
         if (nvshmemi_use_ldst_atomics_path()) {         \
             Type *target_actual =                                                                \
                 (Type *)((char *)peer_base_addr +                                                \
@@ -840,8 +833,7 @@ NVSHMEM_TYPE_ATOMIC_ADD_EMULATE(size, size_t)
 #define NVSHMEM_TYPE_ATOMIC_FETCH_INC_CAST(Name, Type, subType)                                  \
     NVSHMEMI_DEVICE_PREFIX NVSHMEMI_DEVICE_ALWAYS_INLINE Type nvshmem_##Name##_atomic_fetch_inc( \
         Type *target, int pe) {                                                                  \
-        void *peer_base_addr = (void *)__ldg(                                                    \
-            (const unsigned long long *)nvshmemi_device_state_d.peer_heap_base_p2p + pe);        \
+        void *peer_base_addr = sailshmemi_peer_heap_base_p2p(pe);                                \
         if (nvshmemi_use_ldst_atomics_path()) {         \
             Type *target_actual =                                                                \
                 (Type *)((char *)peer_base_addr +                                                \
@@ -909,8 +901,7 @@ NVSHMEM_TYPE_ATOMIC_INC_EMULATE(size, size_t)
 #define NVSHMEM_TYPE_COMPARE_SWAP(Name, Type)                                                  \
     NVSHMEMI_DEVICE_PREFIX NVSHMEMI_DEVICE_ALWAYS_INLINE Type                                  \
         nvshmem_##Name##_atomic_compare_swap(Type *target, Type compare, Type value, int pe) { \
-        void *peer_base_addr = (void *)__ldg(                                                  \
-            (const unsigned long long *)nvshmemi_device_state_d.peer_heap_base_p2p + pe);      \
+        void *peer_base_addr = sailshmemi_peer_heap_base_p2p(pe);                              \
         if (nvshmemi_use_ldst_atomics_path()) {       \
             Type *target_actual =                                                              \
                 (Type *)((char *)peer_base_addr +                                              \
@@ -926,8 +917,7 @@ NVSHMEM_TYPE_ATOMIC_INC_EMULATE(size, size_t)
 #define NVSHMEM_TYPE_COMPARE_SWAP_CAST(Name, Type, subType)                                    \
     NVSHMEMI_DEVICE_PREFIX NVSHMEMI_DEVICE_ALWAYS_INLINE Type                                  \
         nvshmem_##Name##_atomic_compare_swap(Type *target, Type compare, Type value, int pe) { \
-        void *peer_base_addr = (void *)__ldg(                                                  \
-            (const unsigned long long *)nvshmemi_device_state_d.peer_heap_base_p2p + pe);      \
+        void *peer_base_addr = sailshmemi_peer_heap_base_p2p(pe);                              \
         if (nvshmemi_use_ldst_atomics_path()) {       \
             Type *target_actual =                                                              \
                 (Type *)((char *)peer_base_addr +                                              \
@@ -957,8 +947,7 @@ NVSHMEM_TYPE_COMPARE_SWAP_CAST(ptrdiff, ptrdiff_t, unsigned long long int)
 #define NVSHMEM_TYPE_FETCH_AND(Name, Type)                                                       \
     NVSHMEMI_DEVICE_PREFIX NVSHMEMI_DEVICE_ALWAYS_INLINE Type nvshmem_##Name##_atomic_fetch_and( \
         Type *target, Type value, int pe) {                                                      \
-        void *peer_base_addr = (void *)__ldg(                                                    \
-            (const unsigned long long *)nvshmemi_device_state_d.peer_heap_base_p2p + pe);        \
+        void *peer_base_addr = sailshmemi_peer_heap_base_p2p(pe);                                \
         if (nvshmemi_use_ldst_atomics_path()) {         \
             Type *target_actual =                                                                \
                 (Type *)((char *)peer_base_addr +                                                \
@@ -974,8 +963,7 @@ NVSHMEM_TYPE_COMPARE_SWAP_CAST(ptrdiff, ptrdiff_t, unsigned long long int)
 #define NVSHMEM_TYPE_FETCH_AND_CAST(Name, Type, subType)                                         \
     NVSHMEMI_DEVICE_PREFIX NVSHMEMI_DEVICE_ALWAYS_INLINE Type nvshmem_##Name##_atomic_fetch_and( \
         Type *target, Type value, int pe) {                                                      \
-        void *peer_base_addr = (void *)__ldg(                                                    \
-            (const unsigned long long *)nvshmemi_device_state_d.peer_heap_base_p2p + pe);        \
+        void *peer_base_addr = sailshmemi_peer_heap_base_p2p(pe);                                \
         if (nvshmemi_use_ldst_atomics_path()) {         \
             Type *target_actual =                                                                \
                 (Type *)((char *)peer_base_addr +                                                \
@@ -1017,8 +1005,7 @@ NVSHMEM_TYPE_AND_EMULATE(uint64, uint64_t)
 #define NVSHMEM_TYPE_FETCH_OR(Name, Type)                                                       \
     NVSHMEMI_DEVICE_PREFIX NVSHMEMI_DEVICE_ALWAYS_INLINE Type nvshmem_##Name##_atomic_fetch_or( \
         Type *target, Type value, int pe) {                                                     \
-        void *peer_base_addr = (void *)__ldg(                                                   \
-            (const unsigned long long *)nvshmemi_device_state_d.peer_heap_base_p2p + pe);       \
+        void *peer_base_addr = sailshmemi_peer_heap_base_p2p(pe);                               \
         if (nvshmemi_use_ldst_atomics_path()) {        \
             Type *target_actual =                                                               \
                 (Type *)((char *)peer_base_addr +                                               \
@@ -1034,8 +1021,7 @@ NVSHMEM_TYPE_AND_EMULATE(uint64, uint64_t)
 #define NVSHMEM_TYPE_FETCH_OR_CAST(Name, Type, subType)                                         \
     NVSHMEMI_DEVICE_PREFIX NVSHMEMI_DEVICE_ALWAYS_INLINE Type nvshmem_##Name##_atomic_fetch_or( \
         Type *target, Type value, int pe) {                                                     \
-        void *peer_base_addr = (void *)__ldg(                                                   \
-            (const unsigned long long *)nvshmemi_device_state_d.peer_heap_base_p2p + pe);       \
+        void *peer_base_addr = sailshmemi_peer_heap_base_p2p(pe);                               \
         if (nvshmemi_use_ldst_atomics_path()) {        \
             Type *target_actual =                                                               \
                 (Type *)((char *)peer_base_addr +                                               \
@@ -1077,8 +1063,7 @@ NVSHMEM_TYPE_OR_EMULATE(uint64, uint64_t)
 #define NVSHMEM_TYPE_FETCH_XOR(Name, Type)                                                       \
     NVSHMEMI_DEVICE_PREFIX NVSHMEMI_DEVICE_ALWAYS_INLINE Type nvshmem_##Name##_atomic_fetch_xor( \
         Type *target, Type value, int pe) {                                                      \
-        void *peer_base_addr = (void *)__ldg(                                                    \
-            (const unsigned long long *)nvshmemi_device_state_d.peer_heap_base_p2p + pe);        \
+        void *peer_base_addr = sailshmemi_peer_heap_base_p2p(pe);                                \
         if (nvshmemi_use_ldst_atomics_path()) {         \
             Type *target_actual =                                                                \
                 (Type *)((char *)peer_base_addr +                                                \
@@ -1094,8 +1079,7 @@ NVSHMEM_TYPE_OR_EMULATE(uint64, uint64_t)
 #define NVSHMEM_TYPE_FETCH_XOR_CAST(Name, Type, subType)                                         \
     NVSHMEMI_DEVICE_PREFIX NVSHMEMI_DEVICE_ALWAYS_INLINE Type nvshmem_##Name##_atomic_fetch_xor( \
         Type *target, Type value, int pe) {                                                      \
-        void *peer_base_addr = (void *)__ldg(                                                    \
-            (const unsigned long long *)nvshmemi_device_state_d.peer_heap_base_p2p + pe);        \
+        void *peer_base_addr = sailshmemi_peer_heap_base_p2p(pe);                                \
         if (nvshmemi_use_ldst_atomics_path()) {         \
             Type *target_actual =                                                                \
                 (Type *)((char *)peer_base_addr +                                                \
@@ -1137,8 +1121,7 @@ NVSHMEM_TYPE_XOR_EMULATE(uint64, uint64_t)
 #define NVSHMEM_TYPE_SWAP(Name, Type)                                                       \
     NVSHMEMI_DEVICE_PREFIX NVSHMEMI_DEVICE_ALWAYS_INLINE Type nvshmem_##Name##_atomic_swap( \
         Type *target, Type value, int pe) {                                                 \
-        void *peer_base_addr = (void *)__ldg(                                               \
-            (const unsigned long long *)nvshmemi_device_state_d.peer_heap_base_p2p + pe);   \
+        void *peer_base_addr = sailshmemi_peer_heap_base_p2p(pe);                           \
         if (nvshmemi_use_ldst_atomics_path()) {    \
             Type *target_actual =                                                           \
                 (Type *)((char *)peer_base_addr +                                           \
@@ -1154,8 +1137,7 @@ NVSHMEM_TYPE_XOR_EMULATE(uint64, uint64_t)
 #define NVSHMEM_TYPE_SWAP_CAST(Name, Type, subType)                                         \
     NVSHMEMI_DEVICE_PREFIX NVSHMEMI_DEVICE_ALWAYS_INLINE Type nvshmem_##Name##_atomic_swap( \
         Type *target, Type value, int pe) {                                                 \
-        void *peer_base_addr = (void *)__ldg(                                               \
-            (const unsigned long long *)nvshmemi_device_state_d.peer_heap_base_p2p + pe);   \
+        void *peer_base_addr = sailshmemi_peer_heap_base_p2p(pe);                           \
         if (nvshmemi_use_ldst_atomics_path()) {    \
             Type *target_actual =                                                           \
                 (Type *)((char *)peer_base_addr +                                           \

@@ -40,8 +40,7 @@ __device__ NVSHMEMI_DEVICE_ALWAYS_INLINE void nvshmemi_alltoall_allpush_threadgr
     /* TODO: Find a more optimal transfer point than 16 bytes */
     for (int i = myIdx; i < PE_size; i += groupSize) {
         next_rank = nvshmemi_team_translate_pe_to_team_world_wrap(teami, my_idx_in_active_set + i);
-        void *peer_base_addr = (void *)__ldg(
-            (const long long unsigned *)nvshmemi_device_state_d.peer_heap_base_p2p + next_rank);
+        void *peer_base_addr = sailshmemi_peer_heap_base_p2p(next_rank);
         src_offset = nelems * ((i + my_idx_in_active_set) % PE_size);
         if (!peer_base_addr) {
             /* We are breaking rank with the rest of the group here so send the RMA with thread
@@ -64,9 +63,7 @@ __device__ NVSHMEMI_DEVICE_ALWAYS_INLINE void nvshmemi_alltoall_allpush_threadgr
                 next_rank =
                     nvshmemi_team_translate_pe_to_team_world_wrap(teami, my_idx_in_active_set + ii);
                 src_offset = nelems * ((my_idx_in_active_set + ii) % PE_size);
-                void *peer_base_addr = (void *)__ldg(
-                    (const long long unsigned *)nvshmemi_device_state_d.peer_heap_base_p2p +
-                    next_rank);
+                void *peer_base_addr = sailshmemi_peer_heap_base_p2p(next_rank);
                 if (peer_base_addr) {
                     nvshmemi_put_nbi<T, NVSHMEMI_THREADGROUP_WARP>(
                         dest + dst_offset, source + src_offset, nelems, next_rank);
@@ -78,8 +75,7 @@ __device__ NVSHMEMI_DEVICE_ALWAYS_INLINE void nvshmemi_alltoall_allpush_threadgr
             next_rank =
                 nvshmemi_team_translate_pe_to_team_world_wrap(teami, my_idx_in_active_set + ii);
             src_offset = nelems * ((my_idx_in_active_set + ii) % PE_size);
-            void *peer_base_addr = (void *)__ldg(
-                (const long long unsigned *)nvshmemi_device_state_d.peer_heap_base_p2p + next_rank);
+            void *peer_base_addr = sailshmemi_peer_heap_base_p2p(next_rank);
             if (peer_base_addr) {
                 nvshmemi_put_nbi<T, SCOPE>(dest + dst_offset, source + src_offset, nelems,
                                            next_rank);
@@ -97,8 +93,7 @@ __device__ NVSHMEMI_DEVICE_ALWAYS_INLINE void nvshmemi_alltoall_allpush_threadgr
     nvshmemi_threadgroup_sync<SCOPE>();
     for (int i = myIdx; i < PE_size; i += groupSize) {
         next_rank = nvshmemi_team_translate_pe_to_team_world_wrap(teami, my_idx_in_active_set + i);
-        void *peer_base_addr = (void *)__ldg(
-            (const long long unsigned *)nvshmemi_device_state_d.peer_heap_base_p2p + next_rank);
+        void *peer_base_addr = sailshmemi_peer_heap_base_p2p(next_rank);
         if (peer_base_addr) {
             nvshmemi_signal_op((psync + mype), 1ULL, NVSHMEMI_AMO_SIGNAL_ADD, next_rank);
         }

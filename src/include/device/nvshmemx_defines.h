@@ -192,8 +192,7 @@ NVSHMEMI_REPT_FOR_STANDARD_RMA_TYPES(DEFINE_NVSHMEM_TYPE_PUT_THREADGROUP)
 
 template <typename T>
 __device__ NVSHMEMI_DEVICE_ALWAYS_INLINE void nvshmemi_signal(T *dest, const T value, int pe) {
-    const void *peer_base_addr =
-        (void *)__ldg((const long long unsigned *)nvshmemi_device_state_d.peer_heap_base_p2p + pe);
+    const void *peer_base_addr = sailshmemi_peer_heap_base_p2p(pe);
     if (nvshmemi_peer_reachable(peer_base_addr)) {
         volatile T *dest_actual =
             (volatile T *)((char *)(peer_base_addr) +
@@ -209,8 +208,7 @@ __device__ NVSHMEMI_DEVICE_ALWAYS_INLINE void nvshmemi_signal(T *dest, const T v
         TYPE *dest, const TYPE *source, size_t nelems, uint64_t *sig_addr, uint64_t signal,    \
         int sig_op, int pe, bool is_nbi) {                                                     \
         NVSHMEMI_DECL_THREAD_IDX##SC_SUFFIX();                                                 \
-        void *peer_base_addr = (void *)__ldg(                                                  \
-            (const long long unsigned *)nvshmemi_device_state_d.peer_heap_base_p2p + pe);      \
+        void *peer_base_addr = sailshmemi_peer_heap_base_p2p(pe);                              \
         if (nvshmemi_peer_reachable(peer_base_addr)) {                                         \
             nvshmemx_##TYPENAME##_put##SC_SUFFIX(dest, source, nelems, pe);                    \
             if (myIdx == 0) {                                                                  \
@@ -474,8 +472,7 @@ DEFINE_NVSHMEM_GETMEM_NBI_THREADGROUP(block)
     NVSHMEMI_DEVICE_PREFIX NVSHMEMI_DEVICE_ALWAYS_INLINE void nvshmemx_##Name##_iput_##Group(     \
         Type *dest, const Type *source, ptrdiff_t dst, ptrdiff_t sst, size_t nelems, int pe) {    \
         NVSHMEMI_SYNC_##Group();                                                                  \
-        void *peer_base_addr = (void *)__ldg(                                                     \
-            (const long long unsigned *)nvshmemi_device_state_d.peer_heap_base_p2p + pe);         \
+        void *peer_base_addr = sailshmemi_peer_heap_base_p2p(pe);                                 \
         if (peer_base_addr) {                                                                     \
             NVSHMEMI_DECL_THREAD_IDX_##Group();                                                   \
             NVSHMEMI_DECL_THREADGROUP_SIZE_##Group();                                             \
@@ -505,8 +502,7 @@ NVSHMEMI_REPT_FOR_STANDARD_RMA_TYPES(DEFINE_NVSHMEM_TYPE_IPUT_THREADGROUP)
     NVSHMEMI_DEVICE_PREFIX NVSHMEMI_DEVICE_ALWAYS_INLINE void nvshmemx_iput##Name##_##Group(      \
         void *dest, const void *source, ptrdiff_t dst, ptrdiff_t sst, size_t nelems, int pe) {    \
         NVSHMEMI_SYNC_##Group();                                                                  \
-        void *peer_base_addr = (void *)__ldg(                                                     \
-            (const long long unsigned *)nvshmemi_device_state_d.peer_heap_base_p2p + pe);         \
+        void *peer_base_addr = sailshmemi_peer_heap_base_p2p(pe);                                 \
         if (peer_base_addr) {                                                                     \
             NVSHMEMI_DECL_THREAD_IDX_##Group();                                                   \
             NVSHMEMI_DECL_THREADGROUP_SIZE_##Group();                                             \
@@ -536,8 +532,7 @@ NVSHMEMI_REPT_FOR_SIZES_WITH_TYPE(DEFINE_NVSHMEM_IPUTSIZE_THREADGROUP)
     NVSHMEMI_DEVICE_PREFIX NVSHMEMI_DEVICE_ALWAYS_INLINE void nvshmemx_##Name##_iget_##Group(  \
         Type *dest, const Type *source, ptrdiff_t dst, ptrdiff_t sst, size_t nelems, int pe) { \
         NVSHMEMI_SYNC_##Group();                                                               \
-        void *peer_base_addr = (void *)__ldg(                                                  \
-            (const long long unsigned *)nvshmemi_device_state_d.peer_heap_base_p2p + pe);      \
+        void *peer_base_addr = sailshmemi_peer_heap_base_p2p(pe);                              \
         if (peer_base_addr) {                                                                  \
             NVSHMEMI_DECL_THREAD_IDX_##Group();                                                \
             NVSHMEMI_DECL_THREADGROUP_SIZE_##Group();                                          \
@@ -568,8 +563,7 @@ NVSHMEMI_REPT_FOR_STANDARD_RMA_TYPES(DEFINE_NVSHMEM_TYPE_IGET_THREADGROUP)
     NVSHMEMI_DEVICE_PREFIX NVSHMEMI_DEVICE_ALWAYS_INLINE void nvshmemx_iget##Name##_##Group(   \
         void *dest, const void *source, ptrdiff_t dst, ptrdiff_t sst, size_t nelems, int pe) { \
         NVSHMEMI_SYNC_##Group();                                                               \
-        void *peer_base_addr = (void *)__ldg(                                                  \
-            (const long long unsigned *)nvshmemi_device_state_d.peer_heap_base_p2p + pe);      \
+        void *peer_base_addr = sailshmemi_peer_heap_base_p2p(pe);                              \
         if (peer_base_addr) {                                                                  \
             NVSHMEMI_DECL_THREAD_IDX_##Group();                                                \
             NVSHMEMI_DECL_THREADGROUP_SIZE_##Group();                                          \

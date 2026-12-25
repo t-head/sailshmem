@@ -61,6 +61,16 @@ __device__ NVSHMEMI_DEVICE_ALWAYS_INLINE bool nvshmemi_peer_reachable(const void
 #endif
 }
 
+/* Preserve global address-space provenance so __isGlobal() folds at compile time. */
+__device__ NVSHMEMI_DEVICE_ALWAYS_INLINE void *sailshmemi_peer_heap_base_p2p(int pe) {
+    size_t addr = __ldg((const size_t *)nvshmemi_device_state_d.peer_heap_base_p2p + pe);
+#ifdef NVSHMEM_BUILD_P2P_ONLY
+    return __cvta_global_to_generic(addr);
+#else
+    return addr ? __cvta_global_to_generic(addr) : nullptr;
+#endif
+}
+
 #endif /* __HGGC_ARCH__ */
 
 #endif /* _NVSHMEMI_PATH_PREDICATES_CUH_ */
