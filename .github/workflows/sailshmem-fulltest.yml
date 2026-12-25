@@ -56,6 +56,9 @@ jobs:
             if (artifact.expired || artifact.name !== 'sailSHMEM_hggcrt13_ubuntu2404_for_test') {
               throw new Error('Expected an unexpired sailSHMEM for_test bundle');
             }
+            if (!/^sha256:[0-9a-f]{64}$/.test(artifact.digest || '')) {
+              throw new Error('Artifact digest is missing or invalid');
+            }
             const runId = artifact.workflow_run?.id;
             if (!runId) throw new Error('Artifact has no source run');
             const {data: run} = await github.rest.actions.getWorkflowRun({...context.repo, run_id: runId});
@@ -140,13 +143,14 @@ jobs:
       source_sha: ${{ needs.origin.outputs.source_sha }}
     steps:
       - name: Download once and verify the complete bundle
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           artifact-ids: ${{ inputs.build_artifact_id }}
           run-id: ${{ needs.origin.outputs.run_id }}
           github-token: ${{ github.token }}
           merge-multiple: true
           path: ${{ env.NAS_ROOT }}/for-test
+          digest-mismatch: error
       - name: Verify the tarball and SHA-256 sidecar
         run: |
           cd "$NAS_ROOT/for-test"
