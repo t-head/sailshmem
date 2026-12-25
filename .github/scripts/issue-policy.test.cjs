@@ -7,6 +7,7 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const {validTitle, issueProblem, ownerId, triage} = require('./issue-policy.cjs');
+const {reviewPlan, rotations} = require('./review-gate.cjs');
 const modules = require('../review-modules.json');
 
 const repo = {owner: 't-head', repo: 'sailshmem'};
@@ -125,6 +126,50 @@ test('triage assigns once, marks a bad title and clears the warning after an edi
   assert.deepEqual(issue.labels, []);
   assert.deepEqual(issue.assignees, ['manual']);
   assert.deepEqual(calls, ['maintainer', 'fallback']);
+});
+
+test('GitHub files share the checkin rotation without changing module ownership', () => {
+  for (const [filename, owner] of [
+    ['.github/workflows/build-packages.yml', 'build'],
+    ['.github/scripts/review-gate.cjs', 'workflow'],
+    ['.github/ci/build.sh', 'checkin'],
+    ['.github/actions/new/action.yml', 'other'],
+  ]) {
+    assert.deepEqual(reviewPlan([{filename}]), {affected: [owner], reviewerModules: ['checkin']});
+  }
+  const files = ['.github/package/pack.sh', '.github/review-policy.md', '.github/xtest/test_eic.csv'];
+  assert.deepEqual(reviewPlan(files.map(filename => ({filename}))).reviewerModules, ['checkin']);
+  assert.deepEqual(new Set(modules.checkin.reviewers), new Set([340459893, 359605308]));
+  const [first, second] = modules.checkin.reviewers;
+  assert.deepEqual(rotations(modules.checkin.reviewers, first, null), [second, first]);
+  assert.deepEqual(rotations(modules.checkin.reviewers, first, second), [first]);
+});
+
+test('mixed changes keep a separate reviewer for the leading non-GitHub module', () => {
+  const files = ['.github/package/pack.sh', '.github/package/README.md', '.github/review-policy.md',
+                 'test/smoke.cu', 'src/host/mem/heap.cpp'];
+  const plan = reviewPlan(files.map(filename => ({filename})));
+  assert.equal(plan.affected[0], 'build');
+  assert.deepEqual(plan.reviewerModules, ['checkin', 'init-memory']);
+  const github = '.github/workflows/build-packages.yml';
+  const source = 'src/host/mem/heap.cpp';
+  for (const [filename, previous_filename] of [[github, source], [source, github]]) {
+    assert.deepEqual(reviewPlan([{filename, previous_filename}]).reviewerModules, ['checkin', 'init-memory']);
+  }
+});
+
+test('a single GitHub path still gets a slot when two other modules rank higher', () => {
+  const files = ['src/host/mem/heap.cpp', 'src/host/mem/map.cpp', 'src/host/mem/copy.cpp',
+                 'examples/demo.cu', 'examples/demo.h', '.github/review-policy.md'];
+  const plan = reviewPlan(files.map(filename => ({filename})));
+  assert.deepEqual(plan.affected, ['init-memory', 'examples', 'workflow']);
+  assert.deepEqual(plan.reviewerModules, ['checkin', 'init-memory']);
+});
+
+test('paths outside the root .github directory retain the usual two-module ranking', () => {
+  const files = ['src/host/mem/heap.cpp', 'src/host/mem/map.cpp', 'examples/.github/demo.cu'];
+  const plan = reviewPlan(files.map(filename => ({filename})));
+  assert.deepEqual(plan.reviewerModules, ['init-memory', 'examples']);
 });
 
 test('issue events select linked PRs conservatively when links or heads change', async () => {

@@ -3,11 +3,17 @@
 When a PR targeting `main` or `release/**` becomes ready, the workflow
 classifies it from the changed paths in [the module roster](review-modules.json).
 It invites the primary module Maintainer and rotates through one Reviewer per
-selected module, up to two modules. Rotation skips the author and Reviewers
-without write access. If a needed Maintainer or Reviewer lacks access, the
-gate waits for an eligible account. An existing classification survives later
-pushes. Retargeting the PR starts a new classification. Manage additional
-requests and cancellations in the **Reviewers** sidebar.
+selected module, up to two modules. A change under `.github/` uses one Reviewer
+slot from the `checkin` rotation (guanqi808 or xiaoxiao-Shawn), regardless of
+how many workflows or scripts change. The other slot goes to the highest-ranked
+module outside `.github/` that is not already covered by `checkin`. Both paths
+of a rename count. The full change still determines the primary Maintainer.
+
+Rotation skips the author and Reviewers without write access. If a needed
+Maintainer or Reviewer lacks access, the gate waits for an eligible account.
+An existing classification survives later pushes. Retargeting the PR starts
+a new classification. Manage additional requests and cancellations in the
+**Reviewers** sidebar.
 
 **sailSHMEM Review Gate** requires every invited roster member to approve the
 current commit. The minimum coverage is two distinct roster members, including
