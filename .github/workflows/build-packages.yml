@@ -157,7 +157,13 @@ jobs:
               ...context.repo,
               workflow_id: 'sailshmem-fulltest.yml',
               ref: context.ref.replace(/^refs\/(heads|tags)\//, ''),
-              inputs: {build_artifact_id: artifactId, platform: 'all', nodes: 'all'},
+              inputs: {
+                build_artifact_id: artifactId,
+                source_branch: context.ref.replace(/^refs\/(heads|tags)\//, ''),
+                artifact_source_sha: context.sha,
+                platform: 'all',
+                nodes: 'all',
+              },
             });
             core.info(`Dispatched fulltest for artifact ${artifactId} of build run ${context.runId}`);
       - name: Clean this job's staging directory
