@@ -70,7 +70,7 @@ class CoverageTests(unittest.TestCase):
             host.mkdir(parents=True)
             (host / 'init.cpp').touch()
             build = source / 'build'
-            profiles = build / 'src/host'
+            profiles = build / 'src/CMakeFiles/sailshmem_host.dir'
             profiles.mkdir(parents=True)
             (profiles / 'init.gcno').write_bytes(b'notes')
             (profiles / 'init.gcda').write_bytes(b'counters')
@@ -94,6 +94,7 @@ class CoverageTests(unittest.TestCase):
             args = commands[0]
             executable = args[args.index('--gcov-executable') + 1]
             self.assertEqual(executable, f'gcov --relative-only --source-prefix {source}')
+            self.assertEqual(args[-1], str(profiles))
             self.assertEqual(metrics['profiles'], {'notes': 1, 'counters': 1})
             self.assertEqual(metrics['lines']['covered'], 5)
 

@@ -165,6 +165,9 @@ def collect(source, build, output):
     if not notes or not counters:
         raise ValueError(f'Missing GCOV data: {notes} .gcno files, {counters} .gcda files')
     (output / 'html').mkdir()
+    host_build = build / 'src/CMakeFiles/sailshmem_host.dir'
+    # Source filters are applied after GCOV parsing. Do not scan unexecuted
+    # examples/tests whose notes may require counters or generated sources.
     args = ['gcovr', '--config', os.devnull, '--root', str(source),
             '--filter', re.escape(str(source / 'src/host')) + '/',
             '--gcov-executable', f'gcov --relative-only --source-prefix {source}',
@@ -172,7 +175,7 @@ def collect(source, build, output):
             '--exclude', r'.*\.(cu|cuh)$', '--html-details', str(output / 'html/index.html'),
             '--cobertura', str(output / 'coverage.xml'),
             '--json-summary', str(output / 'gcovr-summary.json'),
-            '--print-summary', str(build)]
+            '--print-summary', str(host_build)]
     rc = command(args, output / 'gcovr.log', source, 300)
     if rc:
         raise ValueError(f'gcovr failed with exit code {rc}; see gcovr.log')
