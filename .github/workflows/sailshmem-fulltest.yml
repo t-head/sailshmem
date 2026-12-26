@@ -11,6 +11,16 @@ on:
         description: GitHub Actions artifact ID of the for_test bundle built on this ref
         required: true
         type: string
+      source_branch:
+        description: Branch that produced the for_test artifact
+        required: true
+        default: main
+        type: string
+      artifact_source_sha:
+        description: Exact build SHA for backfill; automatic dispatches always supply it
+        required: false
+        default: ''
+        type: string
       platform:
         description: Hardware platform
         type: choice
@@ -48,10 +58,18 @@ jobs:
         uses: actions/github-script@v7
         env:
           BUILD_ARTIFACT_ID: ${{ inputs.build_artifact_id }}
+          SOURCE_BRANCH: ${{ inputs.source_branch }}
+          ARTIFACT_SOURCE_SHA: ${{ inputs.artifact_source_sha }}
         with:
           script: |
             const artifactId = process.env.BUILD_ARTIFACT_ID;
+            const sourceBranch = process.env.SOURCE_BRANCH;
+            const artifactSourceSha = process.env.ARTIFACT_SOURCE_SHA || context.sha;
             if (!/^[1-9]\d*$/.test(artifactId)) throw new Error('Expected a numeric build artifact ID');
+            if (typeof sourceBranch !== 'string' || sourceBranch.length === 0 || sourceBranch.length > 200) {
+              throw new Error('Expected a non-empty artifact source branch');
+            }
+            if (!/^[0-9a-f]{40}$/.test(artifactSourceSha)) throw new Error('Expected the exact artifact source SHA');
             const {data: artifact} = await github.rest.actions.getArtifact({...context.repo, artifact_id: artifactId});
             if (artifact.expired || artifact.name !== 'sailSHMEM_hggcrt13_ubuntu2404_for_test') {
               throw new Error('Expected an unexpired sailSHMEM for_test bundle');
@@ -64,14 +82,14 @@ jobs:
             const {data: run} = await github.rest.actions.getWorkflowRun({...context.repo, run_id: runId});
             if (run.path !== '.github/workflows/build-packages.yml' ||
                 run.head_repository?.full_name !== `${context.repo.owner}/${context.repo.repo}` ||
-                run.head_branch !== context.ref.replace(/^refs\/(heads|tags)\//, '') ||
+                run.head_branch !== sourceBranch ||
                 !['schedule', 'push', 'workflow_dispatch'].includes(run.event) ||
                 !/^[0-9a-f]{40}$/.test(run.head_sha)) {
               throw new Error('Expected a build-packages run from this repository and ref');
             }
-            // Execute only the trusted workflow revision selected by the dispatcher. Binding the
-            // artifact to the same SHA preserves reproducibility without executing a dynamic ref.
-            if (run.head_sha !== context.sha) {
+            // The workflow may advance while a long package matrix is running. Bind the artifact
+            // to its producing SHA explicitly instead of comparing it with the moving dispatch ref.
+            if (run.head_sha !== artifactSourceSha) {
               throw new Error('Expected an artifact built from the exact fulltest workflow revision');
             }
             const contractPath = '.github/xtest/fulltest-contract.txt';
@@ -91,9 +109,28 @@ jobs:
             if (contract.version !== 1) {
               throw new Error('Artifact source does not support digest validation and incremental publication');
             }
+            // Execute only the trusted dispatched checkout. Compare case data out of band so a
+            // newer workflow cannot create a baseline or execute scripts from a different revision.
+            function isCaseData(path) {
+              if (path.startsWith('.github/xtest/test_')) return false;
+              return path.startsWith('.github/xtest/') || path.startsWith('.github/ci/') || path.startsWith('perftest/');
+            }
+            async function caseDataDigest(ref) {
+              const {data: tree} = await github.rest.git.getTree({...context.repo, tree_sha: ref, recursive: 'true'});
+              if (tree.truncated) throw new Error('Case data tree is too large to verify');
+              const entries = tree.tree.filter(entry => entry.type === 'blob' && isCaseData(entry.path))
+                .map(entry => `${entry.path}:${entry.sha}`).sort();
+              return require('crypto').createHash('sha256').update(entries.join('\n')).digest('hex');
+            }
+            const [artifactCases, dispatchedCases] = await Promise.all([
+              caseDataDigest(artifactSourceSha), caseDataDigest(context.sha),
+            ]);
+            if (artifactCases !== dispatchedCases) {
+              throw new Error('Artifact case definitions and execution scripts differ from the dispatched workflow');
+            }
             core.setOutput('run_id', String(runId));
             core.setOutput('source_sha', run.head_sha);
-            core.info(`Using artifact ${artifactId} from ${run.html_url}`);
+            core.info(`Using artifact ${artifactId} from ${run.html_url} at ${artifactSourceSha} (${sourceBranch})`);
 
   prepare:
     name: Validate and select fulltest cases
