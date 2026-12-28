@@ -121,6 +121,7 @@ jobs:
           name: ${{ env.COVERAGE_KEY }}-runtime
           path: ${{ env.COVERAGE_ROOT }}/ci-build
       - name: Verify the staged runtime
+        shell: bash
         run: |
           set -euo pipefail
           cd "$COVERAGE_ROOT/ci-build"

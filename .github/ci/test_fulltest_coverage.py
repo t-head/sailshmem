@@ -104,6 +104,7 @@ class FulltestWorkflowContractTests(unittest.TestCase):
         self.assertIn('coverage-report/results.jsonl', workflow)
         self.assertIn("pattern: ${{ env.COVERAGE_KEY }}-shard-*", workflow)
         self.assertIn("sanity '/mnt${{ env.COVERAGE_ROOT }}/ci-build'", workflow)
+        self.assertIn('- name: Verify the staged runtime\n        shell: bash', workflow)
 
 
 if __name__ == '__main__':
