@@ -10,6 +10,8 @@ const STATE = 'workflow/review';
 const ACTIONS_BOT_ID = 41898282;
 const WRITE = new Set(['write', 'maintain', 'admin']);
 const VERDICTS = new Set(['APPROVED', 'CHANGES_REQUESTED', 'DISMISSED']);
+const MAINTAINERS = new Set(Object.values(modules).map(spec => spec.maintainer));
+const SUMMARY = '<!-- sailshmem-module-summary -->';
 
 function identify(context) {
   const {eventName, payload} = context;
@@ -178,44 +180,112 @@ function invitations(events, pending) {
   return {requested, cancelled};
 }
 
-function latestReviews(reviews) {
+function latestReviews(reviews, events = []) {
+  // A push and a manual dismissal both produce DISMISSED reviews. Only the
+  // former identifies a dismissing commit on the matching timeline event.
+  const stale = new Set();
+  for (const {event, dismissed_review: review} of events) {
+    if (event === 'review_dismissed' && Number.isSafeInteger(review?.review_id) && review.review_id > 0 &&
+        String(review.state).toUpperCase() === 'APPROVED' && /^[0-9a-f]{40}$/.test(review.dismissal_commit_id)) {
+      stale.add(review.review_id);
+    }
+  }
   const decisions = new Map();
   const ordered = [...reviews].sort((a, b) =>
     (a.submitted_at || '').localeCompare(b.submitted_at || '') || a.id - b.id);
   for (const review of ordered) {
-    if (review.user?.type === 'User' && VERDICTS.has(review.state)) {
-      decisions.set(review.user.id, review);
+    if (review.user?.type !== 'User' || !VERDICTS.has(review.state)) continue;
+    const id = review.user.id;
+    if (review.state === 'DISMISSED' && stale.has(review.id)) {
+      decisions.set(id, {...review, state: 'RETAINED'});
+    } else if (review.state !== 'DISMISSED' || decisions.get(id)?.state !== 'CHANGES_REQUESTED') {
+      // Dismissing one review cannot clear a separate, outstanding request.
+      decisions.set(id, review);
     }
   }
   return decisions;
 }
 
-function verdict(record, author, eligible, invited, decisions, sha) {
+function verdict(record, author, eligible, decisions, sha) {
   const authorCredit = eligible.has(author) &&
     record.affected.some(module => modules[module]?.maintainer === author);
-  const needed = authorCredit ? 1 : 2;
-  const reviewers = [...invited].filter(id => eligible.has(id));
-  const maintainers = new Set(Object.values(modules).map(spec => spec.maintainer));
-  const isMaintainer = id => maintainers.has(id);
-  if (reviewers.length < needed) {
-    return 'Invite enough roster members with Write access for two-person coverage';
-  }
-  if (!authorCredit && !reviewers.some(isMaintainer)) {
-    return 'Invite an eligible module maintainer';
-  }
-  if (reviewers.some(id => decisions.get(id)?.state === 'CHANGES_REQUESTED')) {
-    return 'Resolve outstanding requests for changes from invited reviewers';
+  const current = new Set();
+  const retained = new Set();
+  const changes = new Set();
+  for (const [id, review] of decisions) {
+    if (id === author || !eligible.has(id)) continue;
+    if (review.state === 'CHANGES_REQUESTED') changes.add(id);
+    if (!/^[0-9a-f]{40}$/.test(review.commit_id)) continue;
+    if (review.state === 'APPROVED' && review.commit_id === sha) {
+      current.add(id);
+    } else if (review.commit_id !== sha &&
+               (review.state === 'APPROVED' || review.state === 'RETAINED')) {
+      retained.add(id);
+    }
   }
 
-  const approved = reviewers.filter(id => {
-    const review = decisions.get(id);
-    return review?.state === 'APPROVED' && review.commit_id === sha;
-  });
-  if (!authorCredit && !approved.some(isMaintainer)) {
-    return approved.length ? 'Waiting for a Maintainer to approve the current commit' :
-      'Waiting for a Maintainer and one other reviewer to approve the current commit';
+  const isMaintainer = id => MAINTAINERS.has(id);
+  const needsHead = authorCredit ? !current.size : ![...current].some(isMaintainer);
+  const count = current.size + retained.size + Number(authorCredit);
+  const needsSecond = !authorCredit && count < 2 && [...current, ...retained].every(isMaintainer);
+  let reason = null;
+  if (changes.size) reason = 'Resolve outstanding requests for changes';
+  else if (needsHead && authorCredit) reason = 'Waiting for a member to approve the current commit';
+  else if (needsHead && !count) reason = 'Waiting for a Maintainer and one other member to approve';
+  else if (needsHead) reason = 'Waiting for a Maintainer to approve the current commit';
+  else if (count < 2) reason = 'Waiting for one other module member to approve';
+  const canVerify = id => needsHead && (authorCredit || isMaintainer(id));
+  return {authorCredit, current, retained, changes, canVerify, needsSecond, reason};
+}
+
+function reviewSummary(record, author, eligible, invited, decisions, sha, result) {
+  const {authorCredit, current, retained, changes, canVerify, reason} = result;
+  const [primary, ...others] = record.affected;
+  const lines = [SUMMARY, '', '### Module review', '',
+    `**Primary module** \`${primary}\` · **Commit** \`${sha.slice(0, 12)}\``];
+  if (others.length) lines.push('', '**Other affected modules** ' + others.map(m => `\`${m}\``).join(', '));
+  lines.push('', '| Member | Assignment | Review |', '| --- | --- | --- |');
+  if (authorCredit) lines.push(`| \`@${eligible.get(author)}\` | Maintainer | Author credit |`);
+  const participants = new Set([...invited, ...current, ...retained, ...changes]);
+  for (const id of participants) {
+    if (!eligible.has(id)) continue;
+    // Older assignments only recorded the invited IDs. Show matching roles
+    // without reclassifying a PR or advancing the rotation.
+    const assigned = record.chosen ?
+      Object.keys(record.chosen).filter(module => record.chosen[module] === id) :
+      record.affected.filter(module => modules[module]?.reviewers.includes(id));
+    let role = MAINTAINERS.has(id) ? 'Maintainer' : 'Reviewer';
+    if (!invited.has(id)) role += ' (volunteer)';
+    else if (modules[primary]?.maintainer === id) role += ' · ' + primary;
+    else if (assigned.length) {
+      role = 'Reviewer · ' + assigned.join(', ');
+      if (MAINTAINERS.has(id)) role += ' (also a Maintainer)';
+    }
+
+    let status = result.needsSecond ? 'Can provide the second approval' : 'Optional';
+    if (changes.has(id)) status = 'Changes requested';
+    else if (current.has(id)) status = 'Approved current commit';
+    else if (retained.has(id)) status = 'Retained from \`' + decisions.get(id).commit_id.slice(0, 12) + '\`';
+    if (canVerify(id) && !changes.has(id)) {
+      status = (retained.has(id) ? status + ' · ' : '') + 'Can verify current commit';
+    }
+    lines.push(`| \`@${eligible.get(id)}\` | ${role} | ${status} |`);
   }
-  return approved.length < needed ? 'Waiting for one more reviewer to approve the current commit' : null;
+  lines.push('', `**Approvals** ${reason || 'Review requirements met'}.`);
+  return lines.join('\n');
+}
+
+async function updateSummary(github, repo, pr, events, body) {
+  const previous = events.find(event => event.event === 'commented' &&
+    event.user?.id === ACTIONS_BOT_ID && event.body?.startsWith(SUMMARY));
+  if (previous?.body.replace(/\r\n/g, '\n') === body) return;
+  const {data: latest} = await github.rest.pulls.get({...repo, pull_number: pr.number});
+  if (!samePR(pr, latest)) return;
+  if (previous) {
+    await github.rest.issues.updateComment({...repo, comment_id: previous.id, body});
+  } else {
+    await github.rest.issues.createComment({...repo, issue_number: pr.number, body});
+  }
 }
 
 function authenticate(path, data, key) {
@@ -306,7 +376,15 @@ async function refresh(github, context, core, target, publish, stateKey) {
     const eligible = new Map();
     async function user(id) {
       if (!eligible.has(id)) {
-        const {data: account} = await github.request('GET /user/{account_id}', {account_id: id});
+        let account;
+        try {
+          const response = await github.request('GET /user/{account_id}', {account_id: id});
+          account = response.data;
+        } catch (error) {
+          if (error.status !== 404) throw error;
+          eligible.set(id, null);
+          return null;
+        }
         if (account.id !== id || account.type !== 'User') return null;
         const {data: permission} = await github.rest.repos.getCollaboratorPermissionLevel({
           ...repo, username: account.login,
@@ -352,7 +430,7 @@ async function refresh(github, context, core, target, publish, stateKey) {
           return;
         }
       }
-      state.record = {base: pr.base.ref, affected, defaults: [...new Set(defaults)]};
+      state.record = {base: pr.base.ref, affected, defaults: [...new Set(defaults)], chosen};
       state.rotation = {...state.rotation, ...chosen};
       operation = 'save reviewer assignments';
       await saveState(github, repo, number, state, stateKey);
@@ -370,31 +448,41 @@ async function refresh(github, context, core, target, publish, stateKey) {
     const members = new Set(Object.values(modules).flatMap(spec => [spec.maintainer, ...spec.reviewers]));
     const invited = new Set([...requested, ...record.defaults].filter(id =>
       members.has(id) && id !== author && !cancelled.has(id)));
-    const decisions = latestReviews(reviews);
+    const decisions = latestReviews(reviews, events);
+    operation = 'verify reviewer permissions';
+    const voters = new Map();
+    for (const id of new Set([...invited, ...decisions.keys(), author])) {
+      if (!members.has(id)) continue;
+      const login = await user(id);
+      if (login) voters.set(id, login);
+    }
+    const result = verdict(record, author, voters, decisions, sha);
     const pending = new Set(current.requested_reviewers.map(reviewer => reviewer.id));
     const requests = [];
-    const eligibleIds = new Set();
-    operation = 'verify reviewer permissions';
     for (const id of invited) {
-      const login = await user(id);
-      if (!login) continue;
-      eligibleIds.add(id);
-      const firstRequest = record.defaults.includes(id) && !requested.has(id);
+      if (!voters.has(id) || pending.has(id)) continue;
+      const firstRequest = record.defaults.includes(id) && !requested.has(id) && !decisions.has(id);
       const oldReview = decisions.has(id) && decisions.get(id).commit_id !== sha;
-      if (!pending.has(id) && (firstRequest || oldReview)) requests.push(login);
+      if (firstRequest || (result.reason && oldReview && (!result.retained.has(id) || result.canVerify(id)))) {
+        requests.push(voters.get(id));
+      }
     }
     if (requests.length && !mergeSha) {
       operation = 'request reviews';
       if (!samePR(pr, (await github.rest.pulls.get(params)).data)) return;
       await github.rest.pulls.requestReviewers({...params, reviewers: requests});
     }
-    if (members.has(author) && await user(author)) eligibleIds.add(author);
-    const reason = verdict(record, author, eligibleIds, invited, decisions, sha);
-    await core.summary.addHeading('Module review').addRaw(record.affected.join(', ')).write();
+    try {
+      const body = reviewSummary(record, author, voters, invited, decisions, sha, result);
+      if (!mergeSha) await updateSummary(github, repo, current, events, body);
+      await core.summary.addRaw(body).write();
+    } catch {
+      core.warning('Unable to update the module review summary. The next refresh will retry.');
+    }
     operation = 'verify linked issue titles';
     const issueError = await policy.issueProblem(github, repo, current);
-    if (issueError || reason) {
-      await hold(issueError || reason);
+    if (issueError || result.reason) {
+      await hold(issueError || result.reason);
       return;
     }
 
@@ -421,7 +509,7 @@ async function refresh(github, context, core, target, publish, stateKey) {
     if (mergeSha && !sameTarget(await queuedTarget(github, repo), target)) return;
     if (samePR(pr, (await github.rest.pulls.get(params)).data)) {
       operation = 'publish the successful review status';
-      await status('success', 'Linked issue titles and current module approvals passed');
+      await status('success', 'Linked issue titles and module approvals passed');
     }
   } catch (error) {
     const code = Number.isInteger(error.status) ? ` (GitHub HTTP ${error.status})` : '';

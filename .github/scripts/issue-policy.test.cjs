@@ -162,13 +162,13 @@ const second = 3;
 const invitees = [maintainer, first, second];
 const oldSha = 'b'.repeat(40);
 
-function reviewStatus(reviews, {author = 1, invited = invitees, eligible = invited} = {}) {
+function reviewStatus(reviews, {author = 1, eligible = invitees, events = []} = {}) {
   const {latestReviews, verdict} = require('./review-gate.cjs');
   const decisions = latestReviews(reviews.map(([id, state = 'APPROVED', commit_id = sha], index) => ({
     user: {type: 'User', id}, id: index + 1, state, commit_id,
     submitted_at: '2026-01-01T00:00:00Z',
-  })));
-  return verdict({affected: ['checkin']}, author, new Set(eligible), new Set(invited), decisions, sha);
+  })), events);
+  return verdict({affected: ['checkin']}, author, new Set(eligible), decisions, sha).reason;
 }
 
 test('a Maintainer and either invited Reviewer can approve the current commit', () => {
@@ -176,35 +176,156 @@ test('a Maintainer and either invited Reviewer can approve the current commit', 
   assert.equal(reviewStatus([[maintainer], [second]]), null);
   assert.equal(reviewStatus([[maintainer], [first], [second, 'APPROVED', oldSha]]), null);
   const other = modules.workflow.maintainer;
-  assert.equal(reviewStatus([[other], [second]], {invited: [other, second]}), null);
+  assert.equal(reviewStatus([[other], [second]], {eligible: [other, second]}), null);
   assertProblem(reviewStatus([[maintainer], [maintainer]]));
   assertProblem(reviewStatus([[first], [second]]));
-  assertProblem(reviewStatus([[maintainer], [first, 'APPROVED', oldSha]]));
+  assert.equal(reviewStatus([[maintainer], [first, 'APPROVED', oldSha]]), null);
   assertProblem(reviewStatus([[maintainer, 'APPROVED', oldSha], [first], [second]]));
+  assertProblem(reviewStatus([[maintainer, 'APPROVED', oldSha], [maintainer]]));
   assertProblem(reviewStatus([[maintainer], [first], [first, 'DISMISSED']]));
 });
 
-test('only eligible invitees count, even when extra reviews are available', () => {
+test('a retained approval needs a matching push dismissal or an active approval', () => {
+  const reviews = [[maintainer], [first, 'DISMISSED', oldSha]];
+  const dismissal = {review_id: 2, state: 'approved', dismissal_commit_id: sha};
+  const events = [{event: 'review_dismissed', dismissed_review: dismissal}];
+  assert.equal(reviewStatus(reviews, {events}), null);
+  assertProblem(reviewStatus(reviews));
+  for (const change of [{review_id: 1}, {state: 'changes_requested'},
+                        {dismissal_commit_id: null}, {dismissal_commit_id: 'invalid'}]) {
+    assertProblem(reviewStatus(reviews, {events: [{event: 'review_dismissed',
+      dismissed_review: {...dismissal, ...change}}]}));
+  }
+  assertProblem(reviewStatus([[first], [maintainer, 'DISMISSED', oldSha]], {events}));
+  assertProblem(reviewStatus([[first], [maintainer, 'DISMISSED', sha]], {events}));
+  assertProblem(reviewStatus([...reviews, [first, 'CHANGES_REQUESTED']], {events}));
+  assert.equal(reviewStatus([[first, 'CHANGES_REQUESTED'], [first, 'DISMISSED', oldSha],
+                            [maintainer]], {events}), null);
+});
+
+test('ineligible reviews and self-approval never count', () => {
   const pair = [maintainer, first];
-  assertProblem(reviewStatus([[maintainer], [second]], {invited: pair, eligible: invitees}));
   assertProblem(reviewStatus([[maintainer], [second]], {eligible: pair}));
-  assert.equal(reviewStatus([[maintainer], [first]], {eligible: pair}), null);
+  assertProblem(reviewStatus([[maintainer], [second]], {author: second}));
+  assert.equal(reviewStatus([[maintainer], [first], [second, 'CHANGES_REQUESTED']], {eligible: pair}), null);
 });
 
 test('an outstanding request for changes blocks an otherwise sufficient pair', () => {
   for (const commit of [sha, oldSha]) {
     const reviews = [[maintainer], [first], [second, 'CHANGES_REQUESTED', commit]];
     assertProblem(reviewStatus([...reviews, [second, 'COMMENTED']]));
-    assert.equal(reviewStatus([...reviews, [second, 'DISMISSED']]), null);
+    assertProblem(reviewStatus([...reviews, [second, 'DISMISSED']]));
+    assert.equal(reviewStatus([[maintainer], [first], [second, 'DISMISSED', commit]]), null);
     assert.equal(reviewStatus([...reviews, [second]]), null);
   }
 });
 
 test('only an eligible author maintaining an affected module covers the Maintainer slot', () => {
-  const options = {author: maintainer, invited: [first, second], eligible: invitees};
+  const options = {author: maintainer, eligible: invitees};
   assertProblem(reviewStatus([], options));
+  assertProblem(reviewStatus([[maintainer]], options));
+  assertProblem(reviewStatus([[second, 'APPROVED', oldSha]], options));
   assert.equal(reviewStatus([[second]], options), null);
   assertProblem(reviewStatus([[second]], {...options, eligible: [first, second]}));
   const other = modules.workflow.maintainer;
   assertProblem(reviewStatus([[second]], {...options, author: other, eligible: [other, first, second]}));
+});
+
+test('refresh counts volunteers with Write access and updates one bot summary in place', async () => {
+  const {refresh} = require('./review-gate.cjs');
+  const [assigned, volunteer] = modules.checkin.reviewers;
+  const user = id => ({type: 'User', id, login: 'member-' + id});
+  const pr = {number: 7, state: 'open', base: {ref: 'main'}, head: {sha}, user: user(1),
+    requested_reviewers: [user(maintainer), user(assigned)], changed_files: 1};
+  const marker = '<!-- sailshmem-module-summary -->';
+  const events = [{event: 'commented', user: user(1), id: 90, body: marker}];
+  const reviews = [maintainer, volunteer, 42].map((id, index) => ({
+    user: user(id), id: index + 1, state: 'APPROVED', commit_id: id === volunteer ? oldSha : sha,
+  }));
+  const writes = [];
+  const requests = [];
+  const warnings = [];
+  const saved = new Map();
+  let permission = 'read';
+  let missing;
+  const github = {
+    async paginate(list) { return list(); },
+    async request(route, {account_id}) {
+      if (account_id === missing) throw Object.assign(new Error('Unknown account'), {status: 404});
+      return {data: user(account_id)};
+    },
+    async graphql() {
+      const nodes = [{number: 1, title, state: 'OPEN', repository: {nameWithOwner: 't-head/sailshmem'}}];
+      const closingIssuesReferences = {nodes, pageInfo: {hasNextPage: false}};
+      return {repository: {pullRequest: {headRefOid: sha, closingIssuesReferences}}};
+    },
+    rest: {
+      git: {
+        async getRef() {
+          if (!saved.size) throw Object.assign(new Error('No assignments yet'), {status: 404});
+          return {data: {object: {sha}}};
+        },
+        async createTree({tree}) {
+          for (const {path, content} of tree) saved.set(path, Buffer.from(content).toString('base64'));
+          return {data: {sha}};
+        },
+        async createCommit() { return {data: {sha}}; },
+        async createRef() {},
+      },
+      repos: {
+        async getCollaboratorPermissionLevel({username}) {
+          return {data: {permission: username === user(volunteer).login ? permission : 'write'}};
+        },
+        async getContent({path}) {
+          return {data: saved.has(path) ? {encoding: 'base64', content: saved.get(path)} : {sha}};
+        },
+      },
+      pulls: {
+        async get() { return {data: pr}; },
+        async requestReviewers({reviewers}) { requests.push(...reviewers); },
+        list: () => [pr], listFiles: () => [{filename: 'hosttest/example.cpp'}], listReviews: () => reviews,
+      },
+      issues: {
+        listEventsForTimeline: () => events,
+        async createComment({issue_number, body}) {
+          writes.push(['create', issue_number]);
+          events.push({event: 'commented', user: {id: 41898282, type: 'Bot'}, id: 91, body});
+        },
+        async updateComment({comment_id, body}) {
+          writes.push(['update', comment_id]);
+          events[1].body = body;
+        },
+      },
+    },
+  };
+  const core = {summary: {addRaw() { return this; }, async write() {}},
+    setFailed: assert.fail, warning: message => warnings.push(message)};
+  async function run() {
+    let status;
+    await refresh(github, {repo}, core, {number: pr.number}, (_, state) => { status = state; }, 'fixture');
+    return status;
+  }
+  assert.equal(await run(), 'pending');
+  assert.match(events[1].body, /Reviewer · checkin/);
+  assert.match(events[1].body, /Waiting for one other/);
+  permission = 'write';
+  assert.equal(await run(), 'success');
+  assert.match(events[1].body, /volunteer.*Retained from/);
+  assert.equal(await run(), 'success');
+  assert.deepEqual(writes, [['create', 7], ['update', 91]]);
+  assert.deepEqual(warnings, []);
+  missing = assigned;
+  pr.requested_reviewers = [];
+  assert.equal(await run(), 'success');
+  assert.doesNotMatch(events[1].body, /Reviewer · checkin/);
+  assert.deepEqual(requests, []);
+  missing = undefined;
+  reviews[0].commit_id = oldSha;
+  reviews.push({user: user(assigned), id: 4, state: 'APPROVED', commit_id: oldSha});
+  assert.equal(await run(), 'pending');
+  assert.deepEqual(requests, [user(maintainer).login]);
+  github.rest.issues.updateComment = async () => { throw new Error('Unavailable'); };
+  reviews[0].commit_id = sha;
+  assert.equal(await run(), 'success');
+  assert.equal(warnings.length, 1);
 });
