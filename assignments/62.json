@@ -1,0 +1,15 @@
+{
+  "data": {
+    "base": "main",
+    "affected": [
+      "transport-ibgda",
+      "platform"
+    ],
+    "defaults": [
+      341341178,
+      262349997,
+      326374054
+    ]
+  },
+  "signature": "9586750fbbdfb2e2c3e6e5c76e31e7f0c9e25a3fe9b8ae1ada8aff29d981e5f1"
+}
