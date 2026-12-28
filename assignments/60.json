@@ -1,0 +1,16 @@
+{
+  "data": {
+    "base": "main",
+    "affected": [
+      "checkin",
+      "runtime-local",
+      "transport-ibgda"
+    ],
+    "defaults": [
+      333302477,
+      359605308,
+      340491409
+    ]
+  },
+  "signature": "742e62ed47b86e86eb92e3e431cb0d89aceb951403002f85424d56ff75a49b50"
+}
