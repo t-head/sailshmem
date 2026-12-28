@@ -9,12 +9,18 @@ gate waits for an eligible account. An existing classification survives later
 pushes. Retargeting the PR starts a new classification. Manage additional
 requests and cancellations in the **Reviewers** sidebar.
 
-**sailSHMEM Review Gate** requires every invited roster member to approve the
-current commit. The minimum coverage is two distinct roster members, including
-an invited Maintainer from any module. An eligible author who maintains an
-affected module covers the Maintainer slot. At least one other member must
-approve. Reviewers who only approved an older commit are invited again. For a
-stalled gate, run **Refresh sailSHMEM review gate** on `main` with the PR number.
+**sailSHMEM Review Gate** requires approval of the current commit from two
+distinct invited roster members with Write access, including a Maintainer
+from any module. If the author has Write access and maintains an affected
+module, the author covers the Maintainer slot and one other invited member
+must approve.
+
+For example, when a Maintainer and two Reviewers are invited, approval from
+the Maintainer and either Reviewer is enough. An outstanding request for
+changes from any eligible invitee still blocks the gate until that reviewer
+approves or the review is dismissed. A new push requires fresh approvals.
+Reviewers who only approved an older commit are invited again. For a stalled
+gate, run **Refresh sailSHMEM review gate** on `main` with the PR number.
 
 The trusted workflow resets the status when it receives a PR or review event,
 before waiting for the reviewer assignment queue. Roster changes refresh open

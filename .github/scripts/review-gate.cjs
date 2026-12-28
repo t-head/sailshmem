@@ -190,22 +190,32 @@ function latestReviews(reviews) {
   return decisions;
 }
 
-function verdict(record, author, eligible, required, decisions, sha) {
+function verdict(record, author, eligible, invited, decisions, sha) {
   const authorCredit = eligible.has(author) &&
     record.affected.some(module => modules[module]?.maintainer === author);
+  const needed = authorCredit ? 1 : 2;
+  const reviewers = [...invited].filter(id => eligible.has(id));
   const maintainers = new Set(Object.values(modules).map(spec => spec.maintainer));
-  if (!required.size || required.size + Number(authorCredit) < 2) {
-    return 'Invite enough listed reviewers for two-person coverage';
+  const isMaintainer = id => maintainers.has(id);
+  if (reviewers.length < needed) {
+    return 'Invite enough roster members with Write access for two-person coverage';
   }
-  if (!authorCredit && ![...required].some(id => maintainers.has(id) && eligible.has(id))) {
+  if (!authorCredit && !reviewers.some(isMaintainer)) {
     return 'Invite an eligible module maintainer';
   }
-  if ([...required].some(id => !eligible.has(id))) {
-    return 'An invited reviewer needs repository Write access';
+  if (reviewers.some(id => decisions.get(id)?.state === 'CHANGES_REQUESTED')) {
+    return 'Resolve outstanding requests for changes from invited reviewers';
   }
-  const missing = [...required].filter(id =>
-    decisions.get(id)?.state !== 'APPROVED' || decisions.get(id).commit_id !== sha);
-  return missing.length ? `Waiting for ${missing.length} current-commit approval(s)` : null;
+
+  const approved = reviewers.filter(id => {
+    const review = decisions.get(id);
+    return review?.state === 'APPROVED' && review.commit_id === sha;
+  });
+  if (!authorCredit && !approved.some(isMaintainer)) {
+    return approved.length ? 'Waiting for a Maintainer to approve the current commit' :
+      'Waiting for a Maintainer and one other reviewer to approve the current commit';
+  }
+  return approved.length < needed ? 'Waiting for one more reviewer to approve the current commit' : null;
 }
 
 function authenticate(path, data, key) {
@@ -358,14 +368,14 @@ async function refresh(github, context, core, target, publish, stateKey) {
     if (!samePR(pr, current)) return;
     const {requested, cancelled} = invitations(events, current.requested_reviewers);
     const members = new Set(Object.values(modules).flatMap(spec => [spec.maintainer, ...spec.reviewers]));
-    const required = new Set([...requested, ...record.defaults].filter(id =>
+    const invited = new Set([...requested, ...record.defaults].filter(id =>
       members.has(id) && id !== author && !cancelled.has(id)));
     const decisions = latestReviews(reviews);
     const pending = new Set(current.requested_reviewers.map(reviewer => reviewer.id));
     const requests = [];
     const eligibleIds = new Set();
     operation = 'verify reviewer permissions';
-    for (const id of required) {
+    for (const id of invited) {
       const login = await user(id);
       if (!login) continue;
       eligibleIds.add(id);
@@ -379,7 +389,7 @@ async function refresh(github, context, core, target, publish, stateKey) {
       await github.rest.pulls.requestReviewers({...params, reviewers: requests});
     }
     if (members.has(author) && await user(author)) eligibleIds.add(author);
-    const reason = verdict(record, author, eligibleIds, required, decisions, sha);
+    const reason = verdict(record, author, eligibleIds, invited, decisions, sha);
     await core.summary.addHeading('Module review').addRaw(record.affected.join(', ')).write();
     operation = 'verify linked issue titles';
     const issueError = await policy.issueProblem(github, repo, current);

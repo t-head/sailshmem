@@ -154,3 +154,57 @@ test('issue events select linked PRs conservatively when links or heads change',
   pulls[1].body = ''; // A sidebar-only link was removed when the issue closed.
   assert.deepEqual(await select(), [{number: 1}, {number: 2}, {number: 3}]);
 });
+
+const maintainer = modules.checkin.maintainer;
+// Use two non-Maintainer IDs independent of changes to the reviewer rotation.
+const first = 2;
+const second = 3;
+const invitees = [maintainer, first, second];
+const oldSha = 'b'.repeat(40);
+
+function reviewStatus(reviews, {author = 1, invited = invitees, eligible = invited} = {}) {
+  const {latestReviews, verdict} = require('./review-gate.cjs');
+  const decisions = latestReviews(reviews.map(([id, state = 'APPROVED', commit_id = sha], index) => ({
+    user: {type: 'User', id}, id: index + 1, state, commit_id,
+    submitted_at: '2026-01-01T00:00:00Z',
+  })));
+  return verdict({affected: ['checkin']}, author, new Set(eligible), new Set(invited), decisions, sha);
+}
+
+test('a Maintainer and either invited Reviewer can approve the current commit', () => {
+  assert.equal(reviewStatus([[maintainer], [first]]), null);
+  assert.equal(reviewStatus([[maintainer], [second]]), null);
+  assert.equal(reviewStatus([[maintainer], [first], [second, 'APPROVED', oldSha]]), null);
+  const other = modules.workflow.maintainer;
+  assert.equal(reviewStatus([[other], [second]], {invited: [other, second]}), null);
+  assertProblem(reviewStatus([[maintainer], [maintainer]]));
+  assertProblem(reviewStatus([[first], [second]]));
+  assertProblem(reviewStatus([[maintainer], [first, 'APPROVED', oldSha]]));
+  assertProblem(reviewStatus([[maintainer, 'APPROVED', oldSha], [first], [second]]));
+  assertProblem(reviewStatus([[maintainer], [first], [first, 'DISMISSED']]));
+});
+
+test('only eligible invitees count, even when extra reviews are available', () => {
+  const pair = [maintainer, first];
+  assertProblem(reviewStatus([[maintainer], [second]], {invited: pair, eligible: invitees}));
+  assertProblem(reviewStatus([[maintainer], [second]], {eligible: pair}));
+  assert.equal(reviewStatus([[maintainer], [first]], {eligible: pair}), null);
+});
+
+test('an outstanding request for changes blocks an otherwise sufficient pair', () => {
+  for (const commit of [sha, oldSha]) {
+    const reviews = [[maintainer], [first], [second, 'CHANGES_REQUESTED', commit]];
+    assertProblem(reviewStatus([...reviews, [second, 'COMMENTED']]));
+    assert.equal(reviewStatus([...reviews, [second, 'DISMISSED']]), null);
+    assert.equal(reviewStatus([...reviews, [second]]), null);
+  }
+});
+
+test('only an eligible author maintaining an affected module covers the Maintainer slot', () => {
+  const options = {author: maintainer, invited: [first, second], eligible: invitees};
+  assertProblem(reviewStatus([], options));
+  assert.equal(reviewStatus([[second]], options), null);
+  assertProblem(reviewStatus([[second]], {...options, eligible: [first, second]}));
+  const other = modules.workflow.maintainer;
+  assertProblem(reviewStatus([[second]], {...options, author: other, eligible: [other, first, second]}));
+});
