@@ -73,7 +73,7 @@ jobs:
     runs-on: x86-ubuntu2404-8-32
     timeout-minutes: 240
     container:
-      image: ${{ env.VALIDATION_IMAGE }}
+      image: download.t-head.cn/docker_release/ppu:sdk2.2.2-hggcrt3-ubuntu24.04-py312-20261210
       options: --runtime=runc --cpus=8 --memory=28g --pids-limit=2048
     steps:
       - uses: actions/checkout@v4
@@ -157,7 +157,7 @@ jobs:
       - name: Execute the fulltest profile and collect every rank's counters
         uses: t-head/ci-infra/cluster-run@main
         with:
-          image: ${{ env.VALIDATION_IMAGE }}
+          image: download.t-head.cn/docker_release/ppu:sdk2.2.2-hggcrt3-ubuntu24.04-py312-20261210
           namespace: ppu-sched
           launch_mode: ${{ matrix.nodes == 2 && 'master' || 'each-node' }}
           nnodes: ${{ matrix.nodes == 2 && 2 || 0 }}
@@ -223,7 +223,7 @@ jobs:
     runs-on: x86-ubuntu2404-8-32
     timeout-minutes: 120
     container:
-      image: ${{ env.VALIDATION_IMAGE }}
+      image: download.t-head.cn/docker_release/ppu:sdk2.2.2-hggcrt3-ubuntu24.04-py312-20261210
       options: --runtime=runc --cpus=8 --memory=28g --pids-limit=2048
     env:
       EXECUTION_RESULT: ${{ needs.execute.result }}
