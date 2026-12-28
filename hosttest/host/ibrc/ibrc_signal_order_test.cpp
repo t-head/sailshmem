@@ -163,7 +163,9 @@ static struct {
 } nvshmemi_device_state_d = {peer_bases, nullptr, 1};
 static bool nvshmemi_peer_reachable(const void *ptr) { return ptr != nullptr; }
 static bool nvshmemi_use_ldst_path() { return nvshmemi_device_state_d.job_connectivity == NVSHMEMI_JOB_GPU_LDST; }
-template <typename T> static T __ldg(const T *ptr) { return *ptr; }
+static void *sailshmemi_peer_heap_base_p2p(int pe) {
+    return reinterpret_cast<void *>(nvshmemi_device_state_d.peer_heap_base_p2p[pe]);
+}
 template <typename T> void nvshmemi_transfer_amo_nonfetch(void *, T, int pe, nvshmemi_amo_t op) {
     assert(pe == 0);
     assert(submit(op, -1, sizeof(T)) == 0);
