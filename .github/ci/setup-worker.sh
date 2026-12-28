@@ -12,8 +12,8 @@ bash .github/ci/ubuntu-deps.sh
 bash .github/ci/install-hpn.sh
 source /usr/local/PPU_SDK/envsetup.sh
 if [[ $package == sanity ]]; then
-    (cd ci-build && sha256sum -c sanity.sha256)
-    tar -xzf ci-build/sanity.tar.gz
+    (cd "$artifact_dir" && sha256sum -c sanity.sha256)
+    tar -xzf "$artifact_dir/sanity.tar.gz"
     test "$(cat revision.txt)" = "$revision"
     source ./envsetup.sh dev
 elif [[ $package == for-test ]]; then
