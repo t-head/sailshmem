@@ -85,6 +85,32 @@ class SanityTests(unittest.TestCase):
             src = DATA.parents[2] / 'perftest' / row['binary']
             self.assertTrue(src.with_suffix('.cu').exists() or src.with_suffix('.cpp').exists(), src)
 
+    def test_two_node_perf_uses_native_device_selection_without_reducing_allocation(self):
+        selected = matrix('all', '2')['include']
+        perf_cards = {row['profile']: row['cards'] for row in selected if '-perf-2n' in row['profile']}
+        self.assertEqual(perf_cards, {
+            'm890p-icn-perf-2n': 8,
+            'm890p-rdma-perf-2n': 8,
+            'oam810e_eic-perf-2n': 16,
+        })
+        with tempfile.TemporaryDirectory() as temp, patch('run_cases.launch', return_value=0) as launch:
+            out = Path(temp)
+            hostfile = out / 'hosts'
+            hostfile.write_text('a\nb\n')
+            with contextlib.redirect_stdout(io.StringIO()):
+                run(load_cases('m890p-func-2n')[:1], out, 'eth0', out,
+                    {'HGGC_VISIBLE_DEVICES': '7'}, hostfile)
+            self.assertTrue(any(arg.endswith('/rank-device.sh') for arg in launch.call_args.args[0]))
+            for profile in ('m890p-icn-perf-2n', 'm890p-rdma-perf-2n', 'oam810e_eic-perf-2n'):
+                with self.subTest(profile=profile):
+                    launch.reset_mock()
+                    with contextlib.redirect_stdout(io.StringIO()):
+                        run(load_cases(profile)[:1], out, 'eth0', out,
+                            {'HGGC_VISIBLE_DEVICES': '7'}, hostfile)
+                    argv, env = launch.call_args.args[0], launch.call_args.args[1]
+                    self.assertFalse(any(arg.endswith('/rank-device.sh') for arg in argv))
+                    self.assertNotIn('HGGC_VISIBLE_DEVICES', env)
+
     def test_missing_and_duplicate_cases_fail(self):
         with tempfile.TemporaryDirectory() as temp:
             data = Path(temp)

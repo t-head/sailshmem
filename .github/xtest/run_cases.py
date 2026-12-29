@@ -184,7 +184,11 @@ def run(cases, binary_dir, interface, output, env, hostfile=None, continue_after
             placement = (['--hostfile', str(hostfile)] if hostfile else ['--host', 'localhost'])
             placement += ['-n', case['ranks'], '-npernode', case['ranks_per_node']]
             rank_prefix = (['bash', str(Path(__file__).resolve().with_name('rank-device.sh'))]
-                           if hostfile else [])
+                           if hostfile and '-perf-2n' not in case['profile'] else [])
+            if hostfile and '-perf-2n' in case['profile']:
+                # Match sailSHMEM_test_suites: whole-node perf workers use the
+                # benchmark's native mype_node % dev_count selection.
+                env.pop('HGGC_VISIBLE_DEVICES', None)
             if hostfile and case['transport'] in ('ibgda', 'ibrc'):
                 # Pin the benchmark data path on both ranks. In IBGDA mode 'none'
                 # disables the host-driven transport, not the separate IBGDA plugin.
