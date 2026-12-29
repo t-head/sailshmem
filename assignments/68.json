@@ -1,0 +1,12 @@
+{
+  "data": {
+    "base": "main",
+    "affected": [
+      "checkin"
+    ],
+    "defaults": [
+      359605308
+    ]
+  },
+  "signature": "a1a8f189ade2d84e24df28bed9eaa8d4e23dceebc0b50847060224f961dcbae0"
+}
