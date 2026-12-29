@@ -41,7 +41,9 @@ fi
 export PATH="/usr/lib/x86_64-linux-gnu/openmpi/bin:$PATH"
 if [[ $platform == *-2n ]]; then
     export OMPI_MCA_plm_rsh_agent=cluster-ssh OMPI_MCA_orte_keep_fqdn_hostnames=1
-    devices=$(PYTHONPATH=.github/xtest python3 -Bc 'import os, run_cases, sys; cases = run_cases.load_cases(sys.argv[1]); count = max(int(c["ranks_per_node"]) for c in cases); print(run_cases.allocated_devices(os.environ["NVIDIA_VISIBLE_DEVICES"], count))' "$platform")
-    printf '%s\n' "${devices%%,*}" > /run/sailshmem-ci-device
-    printf '%s\n' "$devices" > /run/sailshmem-ci-devices
+    if [[ $platform != *-perf-2n ]]; then
+        devices=$(PYTHONPATH=.github/xtest python3 -Bc 'import os, run_cases, sys; cases = run_cases.load_cases(sys.argv[1]); count = max(int(c["ranks_per_node"]) for c in cases); print(run_cases.allocated_devices(os.environ["NVIDIA_VISIBLE_DEVICES"], count))' "$platform")
+        printf '%s\n' "${devices%%,*}" > /run/sailshmem-ci-device
+        printf '%s\n' "$devices" > /run/sailshmem-ci-devices
+    fi
 fi
