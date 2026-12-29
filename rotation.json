@@ -7,7 +7,8 @@
     "other": 341341178,
     "build": 341341178,
     "collectives": 333277982,
-    "platform": 326374054
+    "platform": 326374054,
+    "init-network": 341353320
   },
-  "signature": "0be89aff55c9ccec3a529983f72bbdddfdac4ba3f190a97edbfaea0ae209e847"
+  "signature": "54684d97be84f0661ffbc59852b73804d9d72ce2602820866c99230fa879fbe9"
 }

@@ -1,0 +1,15 @@
+{
+  "data": {
+    "base": "main",
+    "affected": [
+      "init-network",
+      "other",
+      "transport-other"
+    ],
+    "defaults": [
+      341341178,
+      341353320
+    ]
+  },
+  "signature": "13333e4f7ae0a4acf9d2f391742b3263f2e70df615ef972cc812ba0f8c2a6cab"
+}
