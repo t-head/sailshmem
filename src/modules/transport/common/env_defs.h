@@ -14,8 +14,9 @@
  */
 
 /* NVSHMEMI_ENV_DEF( name, kind, default, category, short description )
+ * SAILSHMEMI_ENV_DEF( name, kind, default, category, short description )
  *
- * Kinds: long, size, bool, string
+ * Kinds: int, long, size, bool, string
  * Categories: NVSHMEMI_ENV_CAT_OPENSHMEM, NVSHMEMI_ENV_CAT_OTHER,
  *             NVSHMEMI_ENV_CAT_COLLECTIVES, NVSHMEMI_ENV_CAT_TRANSPORT,
  *             NVSHMEMI_ENV_CAT_HIDDEN
@@ -213,27 +214,34 @@ NVSHMEMI_ENV_DEF(
 #endif
 
 #ifdef SAILSHMEMI_ENV_DEF
-SAILSHMEMI_ENV_DEF(RQ_DEPTH, int, 1024, NVSHMEMI_ENV_CAT_HIDDEN, "Number of WRs in RQ")
-SAILSHMEMI_ENV_DEF(RQ_TOTAL_BUFF_DEPTH, int, 16384, NVSHMEMI_ENV_CAT_HIDDEN, "Number of buffs for RQ")
-SAILSHMEMI_ENV_DEF(IBRC_USE_RQ, bool, true, NVSHMEMI_ENV_CAT_TRANSPORT,
-                 "Using RQ instead of SRQ.")
-SAILSHMEMI_ENV_DEF(IBGDA_ENABLE_MULTI_PATH, bool, false, NVSHMEMI_ENV_CAT_TRANSPORT,
-                 "Automatically enable multipath support(ooo flag and double rq size) "
-                 "in GPU-initiated communication transport.")
-SAILSHMEMI_ENV_DEF(IBRC_ENABLE_MULTI_PATH, bool, false, NVSHMEMI_ENV_CAT_TRANSPORT,
-                 "Enable MLX5 out-of-order data placement on IBRC RC QPs when supported.")
+
+/** Transport **/
+
 SAILSHMEMI_ENV_DEF(SNIC_PREFIX, string, "troce", NVSHMEMI_ENV_CAT_TRANSPORT,
-                 "Prefix of SNIC HCA interface names, used to identify whether a NIC is SNIC.")
+                   "Prefix of SNIC HCA interface names, used to identify whether a NIC is SNIC.")
+SAILSHMEMI_ENV_DEF(RQ_DEPTH, int, 1024, NVSHMEMI_ENV_CAT_HIDDEN, "Number of WRs in RQ")
+SAILSHMEMI_ENV_DEF(RQ_TOTAL_BUFF_DEPTH, int, 16384, NVSHMEMI_ENV_CAT_HIDDEN,
+                   "Number of buffs for RQ")
+SAILSHMEMI_ENV_DEF(IBRC_USE_RQ, bool, true, NVSHMEMI_ENV_CAT_TRANSPORT,
+                   "Using RQ instead of SRQ.")
+SAILSHMEMI_ENV_DEF(IBRC_ENABLE_MULTI_PATH, bool, false, NVSHMEMI_ENV_CAT_TRANSPORT,
+                   "Enable MLX5 out-of-order data placement on IBRC RC QPs when supported.")
 SAILSHMEMI_ENV_DEF(IBRC_PROXY_EP_NUM, int, 1, NVSHMEMI_ENV_CAT_TRANSPORT,
-                 "Number of QPs per peer PE used in ibrc proxy communication transport. ")
+                   "Number of QPs per peer PE used in ibrc proxy communication transport.")
 SAILSHMEMI_ENV_DEF(IBRC_USE_FIRST_PROXY_EP, bool, true, NVSHMEMI_ENV_CAT_TRANSPORT,
-                 "EIC only: use only the first proxy QP.")
+                   "EIC only: use only the first proxy QP.")
 SAILSHMEMI_ENV_DEF(IBRC_PROXY_DISABLE_FENCE, bool, false, NVSHMEMI_ENV_CAT_TRANSPORT,
-                 "Skip proxy-pool draining in generic and single QP_HOST fences; "
-                 "requires QP-aware usage without ordering dependencies across pools or "
-                 "different proxy QPs, even when multiple proxy QPs are configured. "
-                 "Generic DEFAULT fencing follows the transport QP count. Explicit multi-QP "
-                 "fences, quiet and provider-required draining remain enabled. ")
-// barrier
-SAILSHMEMI_ENV_DEF(BARRIER_DISSEM_USE_INC, bool, false, SAILSHMEMI_ENV_CAT_OTHERS, "Use atomic INC instead of SIGNAL for barrier dissemination sync")
+                   "Skip proxy-pool draining in generic and single QP_HOST fences; "
+                   "requires QP-aware usage without ordering dependencies across pools or "
+                   "different proxy QPs, even when multiple proxy QPs are configured. "
+                   "Generic DEFAULT fencing follows the transport QP count. Explicit multi-QP "
+                   "fences, quiet and provider-required draining remain enabled.")
+
+#if defined(NVSHMEM_IBGDA_SUPPORT) || defined(NVSHMEM_ENV_ALL)
+/** GPU-initiated communication **/
+SAILSHMEMI_ENV_DEF(IBGDA_ENABLE_MULTI_PATH, bool, false, NVSHMEMI_ENV_CAT_TRANSPORT,
+                   "Automatically enable multipath support (ooo flag and double rq size) "
+                   "in GPU-initiated communication transport.")
+#endif
+
 #endif

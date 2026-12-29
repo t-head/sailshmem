@@ -14,8 +14,9 @@
  */
 
 /* NVSHMEMI_ENV_DEF( name, kind, default, category, short description )
+ * SAILSHMEMI_ENV_DEF( name, kind, default, category, short description )
  *
- * Kinds: long, size, bool, string
+ * Kinds: int, long, size, bool, string
  * Categories: NVSHMEMI_ENV_CAT_OPENSHMEM, NVSHMEMI_ENV_CAT_OTHER,
  *             NVSHMEMI_ENV_CAT_COLLECTIVES, NVSHMEMI_ENV_CAT_TRANSPORT,
  *             NVSHMEMI_ENV_CAT_HIDDEN, SAILSHMEMI_ENV_CAT_DISPATCH,
@@ -31,41 +32,6 @@
 
 #define ENV_DEFS_STRINGIFY(x) #x
 #define ENV_DEFS_TOSTRING(x) ENV_DEFS_STRINGIFY(x)
-
-#ifdef SAILSHMEMI_ENV_DEF
-
-// both ppu1.0 and ppu1.5
-SAILSHMEMI_ENV_DEF(CU_MASK, long, 0l, SAILSHMEMI_ENV_CAT_DISPATCH, "Set CU MASK for kernel launch")
-SAILSHMEMI_ENV_DEF(DISP_MODE, int, 0, SAILSHMEMI_ENV_CAT_DISPATCH, "Set DISP_MODE dispatch strategy")
-SAILSHMEMI_ENV_DEF(TB_PER_CU, int, 1, SAILSHMEMI_ENV_CAT_DISPATCH, "Set TB_PER_CU dispatch strategy")
-SAILSHMEMI_ENV_DEF(ONE_BATCH_PER_CE, int, 1, SAILSHMEMI_ENV_CAT_DISPATCH, "Set ONE_BATCH_PER_CE dispatch strategy")
-SAILSHMEMI_ENV_DEF(SKEW_EN, int, 0, SAILSHMEMI_ENV_CAT_DISPATCH, "Set SKEW_EN dispatch strategy")
-SAILSHMEMI_ENV_DEF(WAIT_EN, int, 0, SAILSHMEMI_ENV_CAT_DISPATCH, "Set WAIT_EN dispatch strategy")
-
-// ppu1.0
-SAILSHMEMI_ENV_DEF(CE_MASK, long, 0l, SAILSHMEMI_ENV_CAT_DISPATCH, "Set CE MASK for ppu1.0 kernel launch")
-SAILSHMEMI_ENV_DEF(JUMP_DIM, int, 0, SAILSHMEMI_ENV_CAT_DISPATCH, "Set JUMP_DIM dispatch strategy")
-SAILSHMEMI_ENV_DEF(TRAVERSE_Y_STEP, int, 1, SAILSHMEMI_ENV_CAT_DISPATCH, "Set TRAVERSE_Y_STEP dispatch strategy")
-SAILSHMEMI_ENV_DEF(TRAVERSE_STRIDE_WIDTH, int, 1, SAILSHMEMI_ENV_CAT_DISPATCH, "Set TRAVERSE_STRIDE_WIDTH dispatch strategy")
-
-// ppu1.5
-SAILSHMEMI_ENV_DEF(D2D_DISP_PING_PONG_EN, int, 1, SAILSHMEMI_ENV_CAT_DISPATCH, "Set D2D_DISP_PING_PONG_EN dispatch strategy")
-SAILSHMEMI_ENV_DEF(START_CE_EN, int, 0, SAILSHMEMI_ENV_CAT_DISPATCH, "Set START_CE_EN dispatch strategy")
-SAILSHMEMI_ENV_DEF(START_CE_ID, int, 0, SAILSHMEMI_ENV_CAT_DISPATCH, "Set START_CE_ID dispatch strategy")
-SAILSHMEMI_ENV_DEF(TRAVERSE_X_STEP, int, 1, SAILSHMEMI_ENV_CAT_DISPATCH, "Set TRAVERSE_X_STEP dispatch strategy")
-SAILSHMEMI_ENV_DEF(PRE_ALLOC_EN, int, 0, SAILSHMEMI_ENV_CAT_DISPATCH, "Set PRE_ALLOC_EN dispatch strategy")
-SAILSHMEMI_ENV_DEF(LAST_ROUND_EN, int, 0, SAILSHMEMI_ENV_CAT_DISPATCH, "Set LAST_ROUND_EN dispatch strategy")
-SAILSHMEMI_ENV_DEF(LAST_ROUND_ONETB_PER_CE, int, 1, SAILSHMEMI_ENV_CAT_DISPATCH, "Set LAST_ROUND_ONETB_PER_CE dispatch strategy")
-SAILSHMEMI_ENV_DEF(LAST_ROUND_TB_PER_CU, int, 1, SAILSHMEMI_ENV_CAT_DISPATCH, "Set LAST_ROUND_TB_PER_CU dispatch strategy")
-SAILSHMEMI_ENV_DEF(LAST_ROUND_BEGIN_NUMBER, int, 0, SAILSHMEMI_ENV_CAT_DISPATCH, "Set LAST_ROUND_BEGIN_NUMBER dispatch strategy")
-SAILSHMEMI_ENV_DEF(FB_STALL_ST_EN, int, 0, SAILSHMEMI_ENV_CAT_DISPATCH, "Set FB_STALL_ST_EN kernel control")
-SAILSHMEMI_ENV_DEF(FB_STALL_ST_TYPE, int, 0, SAILSHMEMI_ENV_CAT_DISPATCH, "Set FB_STALL_ST_TYPE kernel control")
-SAILSHMEMI_ENV_DEF(BLOCK_AGE_EN, int, 0, SAILSHMEMI_ENV_CAT_DISPATCH, "Set BLOCK_AGE_EN kernel control")
-
-SAILSHMEMI_ENV_DEF(NDIES, int, 2, SAILSHMEMI_ENV_CAT_OTHERS, "Set die numbers")
-
-
-#endif
 
 #ifdef NVSHMEMI_ENV_DEF
 
@@ -452,16 +418,59 @@ NVSHMEMI_ENV_DEF(TOPO_AUTO_NET_AFFINITY, bool, true, NVSHMEMI_ENV_CAT_OTHER,
 #endif
 
 #ifdef SAILSHMEMI_ENV_DEF
-SAILSHMEMI_ENV_DEF(RQ_DEPTH, int, 1024, NVSHMEMI_ENV_CAT_HIDDEN, "Number of WRs in RQ")
-SAILSHMEMI_ENV_DEF(RQ_TOTAL_BUFF_DEPTH, int, 16384, NVSHMEMI_ENV_CAT_HIDDEN, "Number of buffs for RQ")
-SAILSHMEMI_ENV_DEF(IBRC_USE_RQ, bool, true, NVSHMEMI_ENV_CAT_TRANSPORT,
-                 "Using RQ instead of SRQ.")
-SAILSHMEMI_ENV_DEF(IBGDA_ENABLE_MULTI_PATH, bool, false, NVSHMEMI_ENV_CAT_TRANSPORT,
-                 "Automatically enable multipath support(ooo flag and double rq size) "
-                 "in GPU-initiated communication transport.")
-SAILSHMEMI_ENV_DEF(SNIC_PREFIX, string, "troce", NVSHMEMI_ENV_CAT_TRANSPORT,
-                 "Prefix of SNIC HCA interface names, used to identify whether a NIC is SNIC.")
 
-// barrier
-SAILSHMEMI_ENV_DEF(BARRIER_DISSEM_USE_INC, bool, false, SAILSHMEMI_ENV_CAT_OTHERS, "Use atomic INC instead of SIGNAL for barrier dissemination sync")
+/** Dispatch **/
+
+/* Common dispatch options (ppu1.0 and ppu1.5) */
+SAILSHMEMI_ENV_DEF(CU_MASK, long, 0l, SAILSHMEMI_ENV_CAT_DISPATCH, "Set CU MASK for kernel launch")
+SAILSHMEMI_ENV_DEF(DISP_MODE, int, 0, SAILSHMEMI_ENV_CAT_DISPATCH,
+                   "Set DISP_MODE dispatch strategy")
+SAILSHMEMI_ENV_DEF(TB_PER_CU, int, 1, SAILSHMEMI_ENV_CAT_DISPATCH,
+                   "Set TB_PER_CU dispatch strategy")
+SAILSHMEMI_ENV_DEF(ONE_BATCH_PER_CE, int, 1, SAILSHMEMI_ENV_CAT_DISPATCH,
+                   "Set ONE_BATCH_PER_CE dispatch strategy")
+SAILSHMEMI_ENV_DEF(SKEW_EN, int, 0, SAILSHMEMI_ENV_CAT_DISPATCH, "Set SKEW_EN dispatch strategy")
+SAILSHMEMI_ENV_DEF(WAIT_EN, int, 0, SAILSHMEMI_ENV_CAT_DISPATCH, "Set WAIT_EN dispatch strategy")
+
+/* ppu1.0 dispatch options */
+SAILSHMEMI_ENV_DEF(CE_MASK, long, 0l, SAILSHMEMI_ENV_CAT_DISPATCH,
+                   "Set CE MASK for ppu1.0 kernel launch")
+SAILSHMEMI_ENV_DEF(JUMP_DIM, int, 0, SAILSHMEMI_ENV_CAT_DISPATCH, "Set JUMP_DIM dispatch strategy")
+SAILSHMEMI_ENV_DEF(TRAVERSE_Y_STEP, int, 1, SAILSHMEMI_ENV_CAT_DISPATCH,
+                   "Set TRAVERSE_Y_STEP dispatch strategy")
+SAILSHMEMI_ENV_DEF(TRAVERSE_STRIDE_WIDTH, int, 1, SAILSHMEMI_ENV_CAT_DISPATCH,
+                   "Set TRAVERSE_STRIDE_WIDTH dispatch strategy")
+
+/* ppu1.5 dispatch options */
+SAILSHMEMI_ENV_DEF(D2D_DISP_PING_PONG_EN, int, 1, SAILSHMEMI_ENV_CAT_DISPATCH,
+                   "Set D2D_DISP_PING_PONG_EN dispatch strategy")
+SAILSHMEMI_ENV_DEF(START_CE_EN, int, 0, SAILSHMEMI_ENV_CAT_DISPATCH,
+                   "Set START_CE_EN dispatch strategy")
+SAILSHMEMI_ENV_DEF(START_CE_ID, int, 0, SAILSHMEMI_ENV_CAT_DISPATCH,
+                   "Set START_CE_ID dispatch strategy")
+SAILSHMEMI_ENV_DEF(TRAVERSE_X_STEP, int, 1, SAILSHMEMI_ENV_CAT_DISPATCH,
+                   "Set TRAVERSE_X_STEP dispatch strategy")
+SAILSHMEMI_ENV_DEF(PRE_ALLOC_EN, int, 0, SAILSHMEMI_ENV_CAT_DISPATCH,
+                   "Set PRE_ALLOC_EN dispatch strategy")
+SAILSHMEMI_ENV_DEF(LAST_ROUND_EN, int, 0, SAILSHMEMI_ENV_CAT_DISPATCH,
+                   "Set LAST_ROUND_EN dispatch strategy")
+SAILSHMEMI_ENV_DEF(LAST_ROUND_ONETB_PER_CE, int, 1, SAILSHMEMI_ENV_CAT_DISPATCH,
+                   "Set LAST_ROUND_ONETB_PER_CE dispatch strategy")
+SAILSHMEMI_ENV_DEF(LAST_ROUND_TB_PER_CU, int, 1, SAILSHMEMI_ENV_CAT_DISPATCH,
+                   "Set LAST_ROUND_TB_PER_CU dispatch strategy")
+SAILSHMEMI_ENV_DEF(LAST_ROUND_BEGIN_NUMBER, int, 0, SAILSHMEMI_ENV_CAT_DISPATCH,
+                   "Set LAST_ROUND_BEGIN_NUMBER dispatch strategy")
+SAILSHMEMI_ENV_DEF(FB_STALL_ST_EN, int, 0, SAILSHMEMI_ENV_CAT_DISPATCH,
+                   "Set FB_STALL_ST_EN kernel control")
+SAILSHMEMI_ENV_DEF(FB_STALL_ST_TYPE, int, 0, SAILSHMEMI_ENV_CAT_DISPATCH,
+                   "Set FB_STALL_ST_TYPE kernel control")
+SAILSHMEMI_ENV_DEF(BLOCK_AGE_EN, int, 0, SAILSHMEMI_ENV_CAT_DISPATCH,
+                   "Set BLOCK_AGE_EN kernel control")
+
+/** Others **/
+
+SAILSHMEMI_ENV_DEF(NDIES, int, 2, SAILSHMEMI_ENV_CAT_OTHERS, "Set die numbers")
+SAILSHMEMI_ENV_DEF(BARRIER_DISSEM_USE_INC, bool, false, SAILSHMEMI_ENV_CAT_OTHERS,
+                   "Use atomic INC instead of SIGNAL for barrier dissemination sync")
+
 #endif
