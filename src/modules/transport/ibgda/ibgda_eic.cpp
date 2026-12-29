@@ -336,17 +336,30 @@ out:
     return status;
 }
 
-static int ibgda_eic_qp_rst2init(struct ibgda_ep *ep, int portid) {
+static int ibgda_eic_qp_rst2init(nvshmemt_ibgda_state_t *state, struct ibgda_ep *ep,
+                                 const struct ibgda_device *device, int portid) {
     struct ibv_qp_attr attr = {};
+    const int mask = IBV_QP_STATE | IBV_QP_PKEY_INDEX | IBV_QP_PORT | IBV_QP_ACCESS_FLAGS;
+    const auto &port_attr = device->common_device.port_attr[portid - 1];
+    const int pkey_index = state->common.options->IB_PKEY_INDEX;
+
+    int status = ibgda_resolve_qp_pkey_index(port_attr, pkey_index, &attr.pkey_index);
+    NVSHMEMI_NZ_ERROR_JMP(
+        status, status, out,
+        "Invalid SAILSHMEM_IB_PKEY_INDEX %d for IBGDA EIC device %s port %d (P_Key table length %hu)",
+        pkey_index, device->common_device.dev->name, portid, port_attr.pkey_tbl_len);
+
     attr.qp_state = IBV_QPS_INIT;
-    attr.pkey_index = 0;
     attr.port_num = portid;
-    attr.qp_access_flags = IBV_ACCESS_REMOTE_WRITE | IBV_ACCESS_REMOTE_READ |
-                           IBV_ACCESS_LOCAL_WRITE;
-    int status = ftable.modify_qp(ep->ib_qp, &attr, IBV_QP_STATE | IBV_QP_PKEY_INDEX |
-                                                     IBV_QP_PORT | IBV_QP_ACCESS_FLAGS);
-    if (!status) ep->portid = portid;
-    return status ? NVSHMEMX_ERROR_INTERNAL : NVSHMEMX_SUCCESS;
+    attr.qp_access_flags = IBV_ACCESS_REMOTE_WRITE | IBV_ACCESS_REMOTE_READ | IBV_ACCESS_LOCAL_WRITE;
+    status = ftable.modify_qp(ep->ib_qp, &attr, mask);
+    NVSHMEMT_ERRNO_NZ_ERROR_JMP(
+        status, NVSHMEMX_ERROR_INTERNAL, out,
+        "IBGDA EIC QP modify RESET->INIT failed: device %s port %d local_qpn %u pkey_index %hu",
+        device->common_device.dev->name, portid, ep->qpn, attr.pkey_index);
+    ep->portid = portid;
+out:
+    return status;
 }
 
 static int ibgda_eic_rc_init2rtr(nvshmemt_ibgda_state_t *state, struct ibgda_ep *ep,
@@ -377,22 +390,19 @@ static int ibgda_eic_rc_init2rtr(nvshmemt_ibgda_state_t *state, struct ibgda_ep 
     return ftable.modify_qp(ep->ib_qp, &attr, mask) ? NVSHMEMX_ERROR_INTERNAL : NVSHMEMX_SUCCESS;
 }
 
-static int ibgda_eic_qp_rtr2rts(struct ibgda_ep *ep, const struct ibgda_device *device) {
-    struct ibv_qp_attr attr = {};
-    attr.qp_state = IBV_QPS_RTS;
-    attr.sq_psn = 0;
-    attr.timeout = 20;
-    attr.retry_cnt = 7;
-    attr.rnr_retry = 7;
-    attr.max_rd_atomic = device->common_device.device_attr.max_qp_rd_atom;
-    int mask = IBV_QP_STATE | IBV_QP_TIMEOUT | IBV_QP_RETRY_CNT |
-               IBV_QP_RNR_RETRY | IBV_QP_SQ_PSN | IBV_QP_MAX_QP_RD_ATOMIC;
-    return ftable.modify_qp(ep->ib_qp, &attr, mask) ? NVSHMEMX_ERROR_INTERNAL : NVSHMEMX_SUCCESS;
+static int ibgda_eic_qp_rtr2rts(nvshmemt_ibgda_state_t *state, struct ibgda_ep *ep,
+                                const struct ibgda_device *device) {
+    auto attr = ibgda_rc_rts_attr(*state->common.options, device->common_device.device_attr);
+    int status = ftable.modify_qp(ep->ib_qp, &attr, IBGDA_RC_RTS_ATTR_MASK);
+    NVSHMEMT_ERRNO_NZ_ERROR_JMP(
+        status, NVSHMEMX_ERROR_INTERNAL, out,
+        "IBGDA EIC QP modify RTR->RTS failed: device %s port %d local_qpn %u timeout %hhu "
+        "retry_cnt %hhu",
+        device->common_device.dev->name, ep->portid, ep->qpn, attr.timeout, attr.retry_cnt);
+out:
+    return status;
 }
 
-#endif  // IBGDA_HAVE_FIC2DV
-
-#if IBGDA_HAVE_FIC2DV
 static int ibgda_eic_create_cq_adapter(nvshmemt_ibgda_state_t *, struct ibgda_cq **out,
                                        struct ibgda_device *device, int) {
     return ibgda_eic_create_cq(out, device);
@@ -405,20 +415,10 @@ static int ibgda_eic_create_qp_adapter(nvshmemt_ibgda_state_t *state, struct ibg
     return ibgda_eic_create_qp(state, out, device, portid, qp_idx);
 }
 
-static int ibgda_eic_qp_rst2init_adapter(nvshmemt_ibgda_state_t *, struct ibgda_ep *ep,
-                                         const struct ibgda_device *, int portid) {
-    return ibgda_eic_qp_rst2init(ep, portid);
-}
-
 static int ibgda_eic_rc_init2rtr_adapter(nvshmemt_ibgda_state_t *state, struct ibgda_ep *ep,
                                          const struct ibgda_device *device, int portid,
                                          struct ibgda_rc_handle *peer) {
     return ibgda_eic_rc_init2rtr(state, ep, device, portid, peer);
-}
-
-static int ibgda_eic_qp_rtr2rts_adapter(nvshmemt_ibgda_state_t *, struct ibgda_ep *ep,
-                                         const struct ibgda_device *device) {
-    return ibgda_eic_qp_rtr2rts(ep, device);
 }
 
 static int ibgda_eic_destroy_ep(struct ibgda_ep *ep) {
@@ -430,11 +430,10 @@ static int ibgda_eic_destroy_ep(struct ibgda_ep *ep) {
     if (ep->eic_owns_wq_mobject) ibgda_nic_control_free(ep->qp_ctrl.wq_mobject);
     return status;
 }
-#endif
 
 static void ibgda_eic_populate_device_qp(nvshmemi_ibgda_device_qp_t *dev_qp,
-                                         const struct ibgda_device *device,
-                                         const struct ibgda_ep *ep, int ep_idx) {
+                                         const struct ibgda_device *, const struct ibgda_ep *ep,
+                                         int) {
     const struct ibgda_qp_control_structures *qp_ctrl = &ep->qp_ctrl;
     assert(qp_ctrl->wq_mobject->has_gpu_mapping);
     dev_qp->data_path_type = QP_DATA_PATH_EIC;
@@ -496,6 +495,7 @@ static int eic_get_pci_path(struct ibgda_device *device, char **pci_path, int lo
     device->common_device.data_direct = false;
     return nvshmemt_ib_iface_get_pci_path(ftable.get_device_name(device->common_device.dev), pci_path, log_level);
 }
+#endif  // IBGDA_HAVE_FIC2DV
 
 const ibgda_nic_ops *ibgda_get_eic_ops() {
 #if IBGDA_HAVE_FIC2DV
@@ -503,8 +503,8 @@ const ibgda_nic_ops *ibgda_get_eic_ops() {
         NIC_PROVIDER_EIC, ibgda_eic_ftable_init, ibgda_eic_ftable_fini,
         ibgda_eic_gpu_mem_alloc, ibgda_eic_create_cq_adapter, ibgda_eic_destroy_cq,
         ibgda_eic_create_cq_shared_objects, ibgda_eic_create_qp_shared_objects,
-        ibgda_eic_create_qp_adapter, ibgda_eic_qp_rst2init_adapter,
-        nullptr, ibgda_eic_rc_init2rtr_adapter, ibgda_eic_qp_rtr2rts_adapter,
+        ibgda_eic_create_qp_adapter, ibgda_eic_qp_rst2init,
+        nullptr, ibgda_eic_rc_init2rtr_adapter, ibgda_eic_qp_rtr2rts,
         ibgda_eic_destroy_ep, ibgda_eic_reg_mem_handle, ibgda_eic_device_key,
         ibgda_eic_populate_device_qp, false, ibgda_eic_populate_device_cq,
         nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,

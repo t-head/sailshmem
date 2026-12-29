@@ -108,7 +108,7 @@
 #define IBGDA_GPAGE_OFF (IBGDA_GPAGE_SIZE - 1)
 #define IBGDA_GPAGE_MASK (~(IBGDA_GPAGE_OFF))
 
-static const char *ibgda_qp_type_name(nvshmemi_ibgda_device_qp_type_t qp_type) {
+static inline const char *ibgda_qp_type_name(nvshmemi_ibgda_device_qp_type_t qp_type) {
     switch (qp_type) {
         case NVSHMEMI_IBGDA_DEVICE_QP_TYPE_DCI:
             return "DCI";
@@ -121,15 +121,15 @@ static const char *ibgda_qp_type_name(nvshmemi_ibgda_device_qp_type_t qp_type) {
     }
 }
 
-static uint64_t ibgda_read_once(const uint64_t *p) {
+static inline uint64_t ibgda_read_once(const uint64_t *p) {
     return *static_cast<const volatile uint64_t *>(p);
 }
 
-static void ibgda_write_once(__be32 *p, uint32_t v) { *static_cast<volatile __be32 *>(p) = v; }
+static inline void ibgda_write_once(__be32 *p, uint32_t v) { *static_cast<volatile __be32 *>(p) = v; }
 
-static void ibgda_write_once(__be64 *p, __be64 v) { *static_cast<volatile __be64 *>(p) = v; }
+static inline void ibgda_write_once(__be64 *p, __be64 v) { *static_cast<volatile __be64 *>(p) = v; }
 
-static size_t ibgda_round_up(size_t v, size_t size) { return ((v + size - 1) / size) * size; }
+static inline size_t ibgda_round_up(size_t v, size_t size) { return ((v + size - 1) / size) * size; }
 
 static constexpr int ibgda_round_up_pow2(int n) {
     assert(n >= 1);
@@ -420,5 +420,34 @@ struct ibgda_device_local_only_mhandle_cache {
     void *
         dev_ptr;  // Ptr to GPU buffer that contains a copy of this mhandle. CPU cannot dereference.
 };
+
+static inline int ibgda_resolve_qp_pkey_index(const struct ibv_port_attr &port_attr, int pkey_index,
+                                              uint16_t *out_pkey_index) {
+    if (port_attr.link_layer != IBV_LINK_LAYER_INFINIBAND) {
+        *out_pkey_index = 0;
+        return NVSHMEMX_SUCCESS;
+    }
+    if (pkey_index < 0 || pkey_index >= port_attr.pkey_tbl_len) {
+        return NVSHMEMX_ERROR_INVALID_VALUE;
+    }
+    *out_pkey_index = static_cast<uint16_t>(pkey_index);
+    return NVSHMEMX_SUCCESS;
+}
+
+inline constexpr int IBGDA_RC_RTS_ATTR_MASK = IBV_QP_STATE | IBV_QP_TIMEOUT | IBV_QP_RETRY_CNT |
+                                             IBV_QP_RNR_RETRY | IBV_QP_SQ_PSN |
+                                             IBV_QP_MAX_QP_RD_ATOMIC;
+
+static inline struct ibv_qp_attr ibgda_rc_rts_attr(const struct nvshmemi_options_s &options,
+                                                   const struct ibv_device_attr &device_attr) {
+    struct ibv_qp_attr attr = {};
+    attr.qp_state = IBV_QPS_RTS;
+    attr.timeout = static_cast<uint8_t>(options.IB_TIMEOUT);
+    attr.retry_cnt = static_cast<uint8_t>(options.IB_RETRY_CNT);
+    attr.rnr_retry = 7;
+    attr.sq_psn = 0;
+    attr.max_rd_atomic = device_attr.max_qp_rd_atom;
+    return attr;
+}
 
 #endif  // NVSHMEM_IBGDA_INTERNAL_H

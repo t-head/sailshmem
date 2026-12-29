@@ -171,7 +171,7 @@ void ibgda_troce_unmap_and_free_qp_uar(struct ibgda_mem_object *mobject) {
         ibgda_nic_mem_cpu_unmap(mobject);
 }
 
-static int ibgda_troce_create_cq(struct ibgda_cq **pgcq, struct ibgda_device *device, int cc = 0) {
+static int ibgda_troce_create_cq(struct ibgda_cq **pgcq, struct ibgda_device *device) {
     int status = 0;
 
     struct ibgda_cq *gcq = NULL;
@@ -220,22 +220,29 @@ out:
     return status;
 }
 
-static int ibgda_troce_qp_rst2init(struct ibgda_ep *ep, const struct ibgda_device *device,
-                                   int portid) {
-    int status = 0;
-    struct ibv_qp_attr attr;
-    int flags;
+static int ibgda_troce_qp_rst2init(nvshmemt_ibgda_state_t *ibgda_state, struct ibgda_ep *ep,
+                                   const struct ibgda_device *device, int portid) {
+    struct ibv_qp_attr attr = {};
+    const int flags = IBV_QP_STATE | IBV_QP_PKEY_INDEX | IBV_QP_PORT | IBV_QP_ACCESS_FLAGS;
+    const auto &port_attr = device->common_device.port_attr[portid - 1];
+    const int pkey_index = ibgda_state->common.options->IB_PKEY_INDEX;
 
-    memset(&attr, 0, sizeof(attr));
+    int status = ibgda_resolve_qp_pkey_index(port_attr, pkey_index, &attr.pkey_index);
+    NVSHMEMI_NZ_ERROR_JMP(
+        status, status, out,
+        "Invalid SAILSHMEM_IB_PKEY_INDEX %d for IBGDA tRoCE device %s port %d "
+        "(P_Key table length %hu)",
+        pkey_index, device->common_device.dev->name, portid, port_attr.pkey_tbl_len);
+
     attr.qp_state = IBV_QPS_INIT;
     attr.port_num = portid;
-    attr.pkey_index = 0;
     attr.qp_access_flags =
         IBV_ACCESS_REMOTE_WRITE | IBV_ACCESS_REMOTE_READ | IBV_ACCESS_REMOTE_ATOMIC;
-    flags = IBV_QP_STATE | IBV_QP_PKEY_INDEX | IBV_QP_PORT | IBV_QP_ACCESS_FLAGS;
     status = ftable.modify_qp(ep->troce_qp, &attr, flags);
-    NVSHMEMI_NZ_ERROR_JMP(status, NVSHMEMX_ERROR_INTERNAL, out,
-                          "Error in ibv_modify_qp for RST2INIT_QP with status %x\n", status);
+    NVSHMEMT_ERRNO_NZ_ERROR_JMP(
+        status, NVSHMEMX_ERROR_INTERNAL, out,
+        "IBGDA tRoCE QP modify RESET->INIT failed: device %s port %d local_qpn %u pkey_index %hu",
+        device->common_device.dev->name, portid, ep->qpn, attr.pkey_index);
 
     ep->portid = portid;
 out:
@@ -327,34 +334,21 @@ out:
     return status;
 }
 
-static int ibgda_troce_qp_rtr2rts(struct ibgda_ep *ep, const struct ibgda_device *device,
-                                  int portid) {
-    int status = 0;
-    struct ibv_qp_attr qp_attr;
-    int attr_mask;
-
-    memset(&qp_attr, 0, sizeof(qp_attr));
-
-    /* RC RTR -> RTS required fields */
-    qp_attr.qp_state = IBV_QPS_RTS;
-    qp_attr.timeout = 20; /* primary_address_path.ack_timeout */
-    qp_attr.retry_cnt = 7;
-    qp_attr.rnr_retry = 7;
-    qp_attr.sq_psn = 0;                                          /* next_send_psn */
-    qp_attr.max_rd_atomic = device->common_device.device_attr.max_qp_rd_atom;  /* log_sra_max */
-
-    attr_mask = IBV_QP_STATE | IBV_QP_TIMEOUT | IBV_QP_RETRY_CNT | IBV_QP_RNR_RETRY |
-                IBV_QP_SQ_PSN | IBV_QP_MAX_QP_RD_ATOMIC;
-
-    status = ftable.modify_qp(ep->troce_qp, &qp_attr, attr_mask);
-    NVSHMEMI_NZ_ERROR_JMP(status, NVSHMEMX_ERROR_INTERNAL, out,
-                          "ibv_modify_qp(RTR2RTS) failed: %d (%s)\n", status, strerror(status));
+static int ibgda_troce_qp_rtr2rts(nvshmemt_ibgda_state_t *ibgda_state, struct ibgda_ep *ep,
+                                  const struct ibgda_device *device) {
+    auto attr = ibgda_rc_rts_attr(*ibgda_state->common.options, device->common_device.device_attr);
+    int status = ftable.modify_qp(ep->troce_qp, &attr, IBGDA_RC_RTS_ATTR_MASK);
+    NVSHMEMT_ERRNO_NZ_ERROR_JMP(
+        status, NVSHMEMX_ERROR_INTERNAL, out,
+        "IBGDA tRoCE QP modify RTR->RTS failed: device %s port %d local_qpn %u timeout %hhu "
+        "retry_cnt %hhu",
+        device->common_device.dev->name, ep->portid, ep->qpn, attr.timeout, attr.retry_cnt);
 
 out:
     return status;
 }
 
-static int ibgda_troce_create_cq_shared_objects(nvshmemt_ibgda_state_t *ibgda_state,
+static int ibgda_troce_create_cq_shared_objects(nvshmemt_ibgda_state_t *,
                                                 struct ibgda_device *device, int n_pes,
                                                 int num_rc_eps_per_pe) {
     int status = 0;
@@ -393,16 +387,11 @@ out:
     return status;
 }
 
-static int ibgda_troce_create_qp_shared_objects(nvshmemt_ibgda_state_t *ibgda_state,
+static int ibgda_troce_create_qp_shared_objects([[maybe_unused]] nvshmemt_ibgda_state_t *ibgda_state,
                                                 struct ibgda_device *device, int n_pes,
                                                 int num_rc_eps_per_pe) {
     int status = 0;
 
-    struct ibv_cq *recv_cq = NULL;
-
-    struct ibgda_mem_object *prod_idx_mobject = NULL;
-    uint64_t *prod_idx_cache = NULL;
-    uint64_t *prod_idx_snapshot = NULL;
     /* Sized from the requested endpoint count for the same reason as the CQ buffer. */
     unsigned int num_eps = num_rc_eps_per_pe * n_pes;
 
@@ -418,6 +407,10 @@ static int ibgda_troce_create_qp_shared_objects(nvshmemt_ibgda_state_t *ibgda_st
     struct ibgda_mem_object *rq_mobject = NULL;
 
 #if 0
+    struct ibgda_mem_object *prod_idx_mobject = NULL;
+    uint64_t *prod_idx_cache = NULL;
+    uint64_t *prod_idx_snapshot = NULL;
+
     if (ibgda_nic_handler == IBGDA_NIC_HANDLER_CPU_GDRCOPY ||
         ibgda_nic_handler == IBGDA_NIC_HANDLER_CPU_HOST_MEMORY) {
         if (ibgda_nic_handler == IBGDA_NIC_HANDLER_CPU_GDRCOPY) {
@@ -489,9 +482,8 @@ out:
 
 static int ibgda_troce_create_qp(nvshmemt_ibgda_state_t *ibgda_state, struct ibgda_ep **ep_ptr,
                                  struct ibgda_device *device, int portid, uint32_t qp_idx,
-                                 nvshmemi_ibgda_device_qp_type_t qp_type, bool shared_rq = true) {
+                                 nvshmemi_ibgda_device_qp_type_t qp_type) {
     struct ibv_pd *pd = device->common_device.pd;
-    struct ibv_context *context = pd->context;
     struct ibgda_ep *ep = NULL;
 
     struct ibgda_mem_object *uar_mobject = NULL;
@@ -501,8 +493,6 @@ static int ibgda_troce_create_qp(nvshmemt_ibgda_state_t *ibgda_state, struct ibg
 
     size_t num_wqebb = ibgda_round_up_pow2_or_0(ibgda_qp_depth);
     num_wqebb = std::max<size_t>(ibgda_qp_depth, TROCE_SQ_MIN_WQEBB / TROCE_SEND_WQE_BB_FACTOR);
-    size_t num_recv_wqe = ibgda_qp_depth;
-    size_t recv_wqe_size = 16;
 
     int status = 0;
 
@@ -516,10 +506,10 @@ static int ibgda_troce_create_qp(nvshmemt_ibgda_state_t *ibgda_state, struct ibg
     assert(qp_type == NVSHMEMI_IBGDA_DEVICE_QP_TYPE_TROCE_RC);
 
     // Create send_cq on GPU memory.
-    status = ibgda_troce_create_cq(&send_cq, device, 0);
+    status = ibgda_troce_create_cq(&send_cq, device);
     NVSHMEMI_NZ_ERROR_JMP(status, NVSHMEMX_ERROR_INTERNAL, out, "ibgda_create_cq failed.\n");
 
-    status = ibgda_troce_create_cq(&recv_cq, device, 0);
+    status = ibgda_troce_create_cq(&recv_cq, device);
     NVSHMEMI_NZ_ERROR_JMP(status, NVSHMEMX_ERROR_INTERNAL, out, "ibgda_create_cq failed.\n");
 
     ep = (struct ibgda_ep *)calloc(1, sizeof(struct ibgda_ep));
@@ -618,7 +608,7 @@ static int ibgda_troce_destroy_cq(struct ibgda_cq *cq) {
 
 static int ibgda_troce_create_cq_adapter(nvshmemt_ibgda_state_t *, struct ibgda_cq **out,
                                          struct ibgda_device *device, int) {
-    return ibgda_troce_create_cq(out, device, 0);
+    return ibgda_troce_create_cq(out, device);
 }
 
 static int ibgda_troce_create_qp_adapter(nvshmemt_ibgda_state_t *state, struct ibgda_ep **out,
@@ -626,17 +616,7 @@ static int ibgda_troce_create_qp_adapter(nvshmemt_ibgda_state_t *state, struct i
                                          uint32_t qp_idx, nvshmemi_ibgda_device_qp_type_t,
                                          bool) {
     return ibgda_troce_create_qp(state, out, device, portid, qp_idx,
-                                 NVSHMEMI_IBGDA_DEVICE_QP_TYPE_TROCE_RC, false);
-}
-
-static int ibgda_troce_qp_rst2init_adapter(nvshmemt_ibgda_state_t *, struct ibgda_ep *ep,
-                                            const struct ibgda_device *device, int portid) {
-    return ibgda_troce_qp_rst2init(ep, device, portid);
-}
-
-static int ibgda_troce_qp_rtr2rts_adapter(nvshmemt_ibgda_state_t *, struct ibgda_ep *ep,
-                                           const struct ibgda_device *device) {
-    return ibgda_troce_qp_rtr2rts(ep, device, ep->portid);
+                                 NVSHMEMI_IBGDA_DEVICE_QP_TYPE_TROCE_RC);
 }
 
 static int ibgda_troce_destroy_ep(struct ibgda_ep *ep) {
@@ -648,8 +628,8 @@ static int ibgda_troce_destroy_ep(struct ibgda_ep *ep) {
 }
 
 static void ibgda_troce_populate_device_qp(nvshmemi_ibgda_device_qp_t *dev_qp,
-                                         const struct ibgda_device *device,
-                                         const struct ibgda_ep *ep, int ep_idx) {
+                                           const struct ibgda_device *, const struct ibgda_ep *ep,
+                                           int) {
     const struct ibgda_qp_control_structures *qp_ctrl = &ep->qp_ctrl;
     dev_qp->data_path_type = QP_DATA_PATH_TROCE;
     /* troce keeps the SQ and RQ in separate mobjects and has no DBR record:
@@ -699,8 +679,8 @@ const ibgda_nic_ops *ibgda_get_troce_ops() {
         NIC_PROVIDER_TROCE, nullptr, nullptr, nullptr,
         ibgda_troce_create_cq_adapter, ibgda_troce_destroy_cq,
         ibgda_troce_create_cq_shared_objects, ibgda_troce_create_qp_shared_objects,
-        ibgda_troce_create_qp_adapter, ibgda_troce_qp_rst2init_adapter, nullptr,
-        ibgda_troce_rc_init2rtr, ibgda_troce_qp_rtr2rts_adapter, ibgda_troce_destroy_ep,
+        ibgda_troce_create_qp_adapter, ibgda_troce_qp_rst2init, nullptr,
+        ibgda_troce_rc_init2rtr, ibgda_troce_qp_rtr2rts, ibgda_troce_destroy_ep,
         ibgda_troce_reg_mem_handle, ibgda_troce_device_key,
         ibgda_troce_populate_device_qp, false, ibgda_troce_populate_device_cq,
         nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
