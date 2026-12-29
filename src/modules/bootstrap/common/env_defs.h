@@ -50,18 +50,3 @@ NVSHMEMI_ENV_DEF(DEBUG_SUBSYS, string, "", NVSHMEMI_ENV_CAT_HIDDEN,
                  "Comma separated list of debugging message sources. Prefix with '^' to exclude.\n"
                  "Values: INIT, COLL, P2P, PROXY, TRANSPORT, MEM, BOOTSTRAP, TOPO, UTIL, ALL")
 #endif
-
-#ifdef SAILSHMEMI_ENV_DEF
-SAILSHMEMI_ENV_DEF(RQ_DEPTH, int, 1024, NVSHMEMI_ENV_CAT_HIDDEN, "Number of WRs in RQ")
-SAILSHMEMI_ENV_DEF(RQ_TOTAL_BUFF_DEPTH, int, 16384, NVSHMEMI_ENV_CAT_HIDDEN, "Number of buffs for RQ")
-SAILSHMEMI_ENV_DEF(IBRC_USE_RQ, bool, true, NVSHMEMI_ENV_CAT_TRANSPORT,
-                 "Using RQ instead of SRQ.")
-SAILSHMEMI_ENV_DEF(IBGDA_ENABLE_MULTI_PATH, bool, false, NVSHMEMI_ENV_CAT_TRANSPORT,
-                 "Automatically enable multipath support(ooo flag and double rq size) "
-                 "in GPU-initiated communication transport.")
-SAILSHMEMI_ENV_DEF(SNIC_PREFIX, string, "troce", NVSHMEMI_ENV_CAT_TRANSPORT,
-                 "Prefix of SNIC HCA interface names, used to identify whether a NIC is SNIC.")
-
-// barrier
-SAILSHMEMI_ENV_DEF(BARRIER_DISSEM_USE_INC, bool, false, SAILSHMEMI_ENV_CAT_OTHERS, "Use atomic INC instead of SIGNAL for barrier dissemination sync")
-#endif
