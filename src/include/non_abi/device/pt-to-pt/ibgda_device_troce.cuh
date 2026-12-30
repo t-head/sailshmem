@@ -572,31 +572,33 @@ __device__ NVSHMEMI_STATIC NVSHMEMI_DEVICE_ALWAYS_INLINE void troce_ibgda_write_
     }
 }
 
-__device__ NVSHMEMI_STATIC NVSHMEMI_DEVICE_ALWAYS_INLINE uint64_t
+__device__ NVSHMEMI_STATIC NVSHMEMI_DEVICE_INLINE uint64_t
 troce_ibgda_cst(nvshmemi_ibgda_device_qp_t *flush_qp) {
-    uint64_t base = ibgda_reserve_wqe_slots(flush_qp, 1, true);
+    uint64_t base = ibgda_reserve_wqe_slots<NIC_PROVIDER_TROCE>(flush_qp, 1, true);
     void *wqe_ptrs[] = {troce_ibgda_get_wqe_ptr(flush_qp, base)};
     // A fresh zero-byte loopback write flushes prior inbound writes on this NIC.
     troce_ibgda_write_rdma_wqe(flush_qp, (uint64_t)flush_qp->ibuf.buf,
                              flush_qp->ibuf.lkey, (uint64_t)flush_qp->ibuf.buf,
                              flush_qp->ibuf.rkey, 0, base, true, wqe_ptrs);
-    ibgda_submit_requests<true>(flush_qp, base, 1);
-    return ibgda_quiet(flush_qp);
+    ibgda_submit_requests<true, NIC_PROVIDER_TROCE>(flush_qp, base, 1);
+    return ibgda_quiet<NIC_PROVIDER_TROCE>(flush_qp);
 }
 
 __device__ NVSHMEMI_STATIC NVSHMEMI_DEVICE_ALWAYS_INLINE uint64_t
 troce_ibgda_quiet_with_cst(nvshmemi_ibgda_device_qp_t *qp) {
     CONSTANT_ADDRESS_SPACE nvshmemi_ibgda_device_state_t *state = ibgda_get_state();
-    if (state->may_skip_cst) return ibgda_quiet(qp);
+    const bool may_skip_cst = state->may_skip_cst;
 
     // Snapshot reads before waiting: a concurrent read published afterwards must
     // not be credited with a flush that may precede its data completion.
-    uint64_t get_head = ibgda_atomic_read(&qp->mvars.tx_wq.get_head);
-    uint64_t ticket = ibgda_quiet(qp);
+    uint64_t get_head = may_skip_cst ? 0 : ibgda_atomic_read(&qp->mvars.tx_wq.get_head);
+    uint64_t ticket = ibgda_quiet<NIC_PROVIDER_TROCE>(qp);
+    if (may_skip_cst) return ticket;
+
     // Another CTA can update get_head before publishing its ready_head.
     // Only credit reads covered by the data completion we actually waited for.
     if (get_head > ticket) get_head = ticket;
-    if (ibgda_atomic_read(&qp->mvars.tx_wq.get_tail) >= get_head) return ticket;
+    if (likely(ibgda_atomic_read(&qp->mvars.tx_wq.get_tail) >= get_head)) return ticket;
 
     int npes = nvshmemi_device_state_d.npes;
     // The self slot in the same QP group belongs to the same NIC, including
@@ -1539,7 +1541,7 @@ __device__ NVSHMEMI_DEVICE_ALWAYS_INLINE void troce_nvshmemi_ibgda_fence() {
         for (uint32_t i = index_in_scope; i < nrcs; i += scope_size) {
             // RC QPs are laid out QP-major: group * npes + peer.
             qp = &state->globalmem.rcs[i];
-            ibgda_quiet(qp);
+            ibgda_quiet<NIC_PROVIDER_TROCE>(qp);
         }
     }
 

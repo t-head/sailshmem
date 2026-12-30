@@ -368,7 +368,7 @@ __device__ NVSHMEMI_STATIC NVSHMEMI_DEVICE_ALWAYS_INLINE void mlx5_ibgda_ring_db
 __device__ NVSHMEMI_STATIC NVSHMEMI_DEVICE_ALWAYS_INLINE void troce_ibgda_ring_db(
     nvshmemi_ibgda_device_qp_t *qp, uint16_t prod_idx);
 
-template <bool need_strong_flush>
+template <bool need_strong_flush, nic_provider_type_t PROVIDER = NIC_PROVIDER_UNKNOWN>
 __device__ NVSHMEMI_STATIC NVSHMEMI_DEVICE_ALWAYS_INLINE void ibgda_post_send(
     nvshmemi_ibgda_device_qp_t *qp, uint64_t new_prod_idx) {
     nvshmemi_ibgda_device_qp_management_t *mvars = &qp->mvars;
@@ -385,14 +385,24 @@ __device__ NVSHMEMI_STATIC NVSHMEMI_DEVICE_ALWAYS_INLINE void ibgda_post_send(
                                        (unsigned long long int)new_prod_idx);
 
     if (likely(new_prod_idx > old_prod_idx)) {
-        if (qp->qp_type != NVSHMEMI_IBGDA_DEVICE_QP_TYPE_TROCE_RC) {
+        if constexpr (PROVIDER == NIC_PROVIDER_MLX5) {
             IBGDA_MEMBAR();
             mlx5_ibgda_update_dbr(qp, new_prod_idx);
             IBGDA_MEMBAR();
             mlx5_ibgda_ring_db(qp, new_prod_idx);
-        } else {
+        } else if constexpr (PROVIDER == NIC_PROVIDER_TROCE) {
             IBGDA_MEMBAR();
             troce_ibgda_ring_db(qp, new_prod_idx);
+        } else {
+            if (qp->qp_type != NVSHMEMI_IBGDA_DEVICE_QP_TYPE_TROCE_RC) {
+                IBGDA_MEMBAR();
+                mlx5_ibgda_update_dbr(qp, new_prod_idx);
+                IBGDA_MEMBAR();
+                mlx5_ibgda_ring_db(qp, new_prod_idx);
+            } else {
+                IBGDA_MEMBAR();
+                troce_ibgda_ring_db(qp, new_prod_idx);
+            }
         }
     }
 
@@ -421,7 +431,7 @@ __device__ NVSHMEMI_STATIC NVSHMEMI_DEVICE_ALWAYS_INLINE void ibgda_proxy_post_s
 
 // If `qp` is shared among CTAs, need_strong_flush must be set to true because
 // we must push prior writes from this CTA to L2 before coalescing DB.
-template <bool need_strong_flush>
+template <bool need_strong_flush, nic_provider_type_t PROVIDER = NIC_PROVIDER_UNKNOWN>
 __device__ NVSHMEMI_STATIC NVSHMEMI_DEVICE_ALWAYS_INLINE void ibgda_submit_requests(
     nvshmemi_ibgda_device_qp_t *qp, uint64_t base_wqe_idx, uint16_t num_wqes) {
     CONSTANT_ADDRESS_SPACE nvshmemi_ibgda_device_state_t *state = ibgda_get_state();
@@ -459,59 +469,101 @@ __device__ NVSHMEMI_STATIC NVSHMEMI_DEVICE_ALWAYS_INLINE void ibgda_submit_reque
 
     if (do_post_send) {
         if (!state->use_async_postsend) {
-            ibgda_post_send<need_strong_flush>(qp, new_wqe_idx);
+            ibgda_post_send<need_strong_flush, PROVIDER>(qp, new_wqe_idx);
         } else {
             ibgda_proxy_post_send<need_strong_flush>(qp, new_wqe_idx);
         }
     }
 }
 
+template <nic_provider_type_t PROVIDER = NIC_PROVIDER_UNKNOWN>
 __device__ NVSHMEMI_STATIC NVSHMEMI_DEVICE_ALWAYS_INLINE uint64_t
 ibgda_quiet(nvshmemi_ibgda_device_qp_t *qp) {
-    if (ibgda_is_eic()) return eic_ibgda_quiet(qp);
-    uint64_t prod_idx = ibgda_atomic_read(&qp->mvars.tx_wq.ready_head);
-    bool is_troce = qp->qp_type == NVSHMEMI_IBGDA_DEVICE_QP_TYPE_TROCE_RC;
-    nvshmemi_ibgda_device_cq_t cq = *qp->tx_wq.cq;
-
-    int err = 0;
-    int status;
-    if (is_troce) {
-        status = troce_ibgda_poll_cq(&cq, prod_idx, &err, qp->tx_wq.nwqes);
+    if constexpr (PROVIDER == NIC_PROVIDER_EIC) {
+        return eic_ibgda_quiet(qp);
     } else {
-        status = mlx5_ibgda_poll_cq(&cq, prod_idx, &err);
-    }
-    // TODO: Integrate the error handler with the core NVSHMEM
+        if constexpr (PROVIDER == NIC_PROVIDER_UNKNOWN) {
+            if (ibgda_is_eic()) return eic_ibgda_quiet(qp);
+        }
+        uint64_t prod_idx = ibgda_atomic_read(&qp->mvars.tx_wq.ready_head);
+        nvshmemi_ibgda_device_cq_t cq = *qp->tx_wq.cq;
+
+        int err = 0;
+        int status;
+        if constexpr (PROVIDER == NIC_PROVIDER_TROCE) {
+            status = troce_ibgda_poll_cq(&cq, prod_idx, &err, qp->tx_wq.nwqes);
 #ifdef NVSHMEM_IBGDA_DEBUG
-    if (status) {
-        printf("%s_ibgda_poll_cq failed with error=%d.\n", is_troce ? "troce" : "mlx5", err);
-    }
+            if (status) {
+                printf("troce_ibgda_poll_cq failed with error=%d.\n", err);
+            }
 #endif
-    assert(likely(status == 0));
-    return prod_idx;
+        } else if constexpr (PROVIDER == NIC_PROVIDER_MLX5) {
+            status = mlx5_ibgda_poll_cq(&cq, prod_idx, &err);
+#ifdef NVSHMEM_IBGDA_DEBUG
+            if (status) {
+                printf("mlx5_ibgda_poll_cq failed with error=%d.\n", err);
+            }
+#endif
+        } else {
+            bool is_troce = qp->qp_type == NVSHMEMI_IBGDA_DEVICE_QP_TYPE_TROCE_RC;
+            if (is_troce) {
+                status = troce_ibgda_poll_cq(&cq, prod_idx, &err, qp->tx_wq.nwqes);
+            } else {
+                status = mlx5_ibgda_poll_cq(&cq, prod_idx, &err);
+            }
+            // TODO: Integrate the error handler with the core NVSHMEM
+#ifdef NVSHMEM_IBGDA_DEBUG
+            if (status) {
+                printf("%s_ibgda_poll_cq failed with error=%d.\n", is_troce ? "troce" : "mlx5",
+                       err);
+            }
+#endif
+        }
+        assert(likely(status == 0));
+        return prod_idx;
+    }
 }
 
+template <nic_provider_type_t PROVIDER = NIC_PROVIDER_UNKNOWN>
 __device__ NVSHMEMI_STATIC NVSHMEMI_DEVICE_ALWAYS_INLINE void ibgda_wait_for_slot_availability(
     nvshmemi_ibgda_device_qp_t *qp, uint64_t wqe_idx) {
     int status = 0;
     int err = 0;
     uint16_t nwqes = qp->tx_wq.nwqes;
-    bool is_troce = qp->qp_type == NVSHMEMI_IBGDA_DEVICE_QP_TYPE_TROCE_RC;
 
     // We don't want wqe_idx - nwqes to wraparound.
     if (likely(wqe_idx >= nwqes)) {
-        const bool is_eic = ibgda_is_eic();
         nvshmemi_ibgda_device_cq_t cq = *qp->tx_wq.cq;
-        if (is_eic) {
+        if constexpr (PROVIDER == NIC_PROVIDER_EIC) {
             status = eic_ibgda_poll_cq(&cq, wqe_idx - nwqes, &err);
-        } else if (is_troce) {
+            if (status) {
+                printf("eic_ibgda_poll_cq failed with error=%d.\n", err);
+            }
+        } else if constexpr (PROVIDER == NIC_PROVIDER_TROCE) {
             status = troce_ibgda_poll_cq(&cq, wqe_idx - nwqes, &err, nwqes);
-        } else {
+            if (status) {
+                printf("troce_ibgda_poll_cq failed with error=%d.\n", err);
+            }
+        } else if constexpr (PROVIDER == NIC_PROVIDER_MLX5) {
             status = mlx5_ibgda_poll_cq(&cq, wqe_idx - nwqes, &err);
-        }
-        // TODO: Integrate the error handler with the core NVSHMEM
-        if (status) {
-            const char *provider = is_eic ? "eic" : (is_troce ? "troce" : "mlx5");
-            printf("%s_ibgda_poll_cq failed with error=%d.\n", provider, err);
+            if (status) {
+                printf("mlx5_ibgda_poll_cq failed with error=%d.\n", err);
+            }
+        } else {
+            const bool is_eic = ibgda_is_eic();
+            const bool is_troce = qp->qp_type == NVSHMEMI_IBGDA_DEVICE_QP_TYPE_TROCE_RC;
+            if (is_eic) {
+                status = eic_ibgda_poll_cq(&cq, wqe_idx - nwqes, &err);
+            } else if (is_troce) {
+                status = troce_ibgda_poll_cq(&cq, wqe_idx - nwqes, &err, nwqes);
+            } else {
+                status = mlx5_ibgda_poll_cq(&cq, wqe_idx - nwqes, &err);
+            }
+            // TODO: Integrate the error handler with the core NVSHMEM
+            if (status) {
+                const char *provider = is_eic ? "eic" : (is_troce ? "troce" : "mlx5");
+                printf("%s_ibgda_poll_cq failed with error=%d.\n", provider, err);
+            }
         }
         assert(likely(status == 0));
     }
@@ -744,6 +796,7 @@ __device__ NVSHMEMI_STATIC NVSHMEMI_DEVICE_ALWAYS_INLINE void ibgda_get_raddr_rk
     *out_raddr = raddr;
 }
 
+template <nic_provider_type_t PROVIDER = NIC_PROVIDER_UNKNOWN>
 __device__ NVSHMEMI_STATIC NVSHMEMI_DEVICE_ALWAYS_INLINE uint64_t ibgda_reserve_wqe_slots(
     nvshmemi_ibgda_device_qp_t *qp, unsigned long long int num_wqes, bool is_qp_shared_among_ctas) {
     nvshmemi_ibgda_device_qp_management_t *mvars = &qp->mvars;
@@ -766,7 +819,7 @@ __device__ NVSHMEMI_STATIC NVSHMEMI_DEVICE_ALWAYS_INLINE uint64_t ibgda_reserve_
                      : "l"(&mvars->tx_wq.resv_head), "l"(num_wqes));
 #endif
     // If last slot is available, all prior slots are also available.
-    ibgda_wait_for_slot_availability(qp, wqe_idx + num_wqes);
+    ibgda_wait_for_slot_availability<PROVIDER>(qp, wqe_idx + num_wqes);
     return wqe_idx;
 }
 
@@ -843,13 +896,24 @@ __device__ NVSHMEMI_DEVICE_ALWAYS_INLINE void ibgda_block_rma_nbi(
 #include "ibgda_device_troce.cuh"
 #include "ibgda_device_eic.cuh"
 
+template <nic_provider_type_t PROVIDER = NIC_PROVIDER_UNKNOWN>
 __device__ NVSHMEMI_STATIC NVSHMEMI_DEVICE_ALWAYS_INLINE uint64_t
 ibgda_quiet_with_cst(nvshmemi_ibgda_device_qp_t *qp, bool is_qp_shared_among_ctas) {
-    switch (nvshmemi_device_state_d.provider_type) {
-        case NIC_PROVIDER_EIC: return eic_ibgda_quiet(qp);
-        case NIC_PROVIDER_MLX5: return mlx5_ibgda_quiet_with_cst(qp, is_qp_shared_among_ctas);
-        case NIC_PROVIDER_TROCE: return troce_ibgda_quiet_with_cst(qp);
-        default: assert(0 && "unsupported IBGDA provider"); return 0;
+    if constexpr (PROVIDER == NIC_PROVIDER_EIC) {
+        (void)is_qp_shared_among_ctas;
+        return eic_ibgda_quiet(qp);
+    } else if constexpr (PROVIDER == NIC_PROVIDER_MLX5) {
+        return mlx5_ibgda_quiet_with_cst(qp, is_qp_shared_among_ctas);
+    } else if constexpr (PROVIDER == NIC_PROVIDER_TROCE) {
+        (void)is_qp_shared_among_ctas;
+        return troce_ibgda_quiet_with_cst(qp);
+    } else {
+        switch (nvshmemi_device_state_d.provider_type) {
+            case NIC_PROVIDER_EIC: return eic_ibgda_quiet(qp);
+            case NIC_PROVIDER_MLX5: return mlx5_ibgda_quiet_with_cst(qp, is_qp_shared_among_ctas);
+            case NIC_PROVIDER_TROCE: return troce_ibgda_quiet_with_cst(qp);
+            default: assert(0 && "unsupported IBGDA provider"); return 0;
+        }
     }
 }
 
@@ -955,20 +1019,16 @@ __device__ NVSHMEMI_DEVICE_ALWAYS_INLINE void nvshmemi_ibgda_enforce_consistency
     }
 }
 
-template <threadgroup_t SCOPE>
-__device__ NVSHMEMI_DEVICE_ALWAYS_INLINE void nvshmemi_ibgda_qp_quiet(
-    bool enforce_cst, int pe_hint, nvshmemx_qp_handle_t *qp_handle, int num_qps) {
+template <nic_provider_type_t PROVIDER, bool ENFORCE_CST>
+__device__ NVSHMEMI_STATIC NVSHMEMI_DEVICE_INLINE void nvshmemi_ibgda_qp_quiet_provider(
+    uint32_t index_in_scope, uint32_t scope_size, int pe_hint, nvshmemx_qp_handle_t *qp_handle,
+    int num_qps) {
     CONSTANT_ADDRESS_SPACE nvshmemi_ibgda_device_state_t *state = ibgda_get_state();
     nvshmemi_ibgda_device_qp_t *qp;
     int npes;
     int start_pe;
     uint32_t ndcis = state->num_shared_dcis + state->num_exclusive_dcis;
     uint32_t nrcs;
-    uint32_t index_in_scope = nvshmemi_thread_id_in_threadgroup<SCOPE>();
-    uint32_t scope_size = nvshmemi_threadgroup_size<SCOPE>();
-
-    scope_size =
-        scope_size > IBGDA_MAX_THREADS_PER_QUIET ? IBGDA_MAX_THREADS_PER_QUIET : scope_size;
 
     if (pe_hint == NVSHMEMX_PE_ANY) {
         npes = nvshmemi_device_state_d.npes;
@@ -978,49 +1038,100 @@ __device__ NVSHMEMI_DEVICE_ALWAYS_INLINE void nvshmemi_ibgda_qp_quiet(
         start_pe = pe_hint;
     }
 
+    bool quiet_dcis = false;
     /* In all or default case, we need to quiet all DCIs too. */
-    if (num_qps == NVSHMEMX_QP_ALL || qp_handle && qp_handle[0] == NVSHMEMX_QP_ALL) {
+    if (num_qps == NVSHMEMX_QP_ALL || (qp_handle && qp_handle[0] == NVSHMEMX_QP_ALL)) {
         nrcs = state->num_rc_per_pe * state->num_devices_initialized;
-        if (index_in_scope < scope_size) {
-            for (uint32_t i = index_in_scope; i < ndcis; i += scope_size) {
-                qp = &state->globalmem.dcis[i];
-                ibgda_quiet_with_cst(qp, true);
-            }
-        }
+        quiet_dcis = true;
         qp_handle = NULL;
-    } else if (num_qps == NVSHMEMX_QP_DEFAULT || qp_handle && qp_handle[0] == NVSHMEMX_QP_DEFAULT) {
+    } else if (num_qps == NVSHMEMX_QP_DEFAULT ||
+               (qp_handle && qp_handle[0] == NVSHMEMX_QP_DEFAULT)) {
         nrcs = state->num_default_rc_per_pe * state->num_devices_initialized;
-        if (index_in_scope < scope_size) {
-            for (uint32_t i = index_in_scope; i < ndcis; i += scope_size) {
-                qp = &state->globalmem.dcis[i];
-                ibgda_quiet_with_cst(qp, true);
-            }
-        }
+        quiet_dcis = true;
         qp_handle = NULL;
     } else {
-        nrcs = NVSHMEMI_MIN(num_qps, state->num_rc_per_pe * state->num_devices_initialized);
+        nrcs = num_qps > 0
+                   ? NVSHMEMI_MIN((uint32_t)num_qps,
+                                  state->num_rc_per_pe * state->num_devices_initialized)
+                   : 0;
+    }
+
+    if (quiet_dcis) {
+        for (uint32_t i = index_in_scope; i < ndcis; i += scope_size) {
+            qp = &state->globalmem.dcis[i];
+            if constexpr (ENFORCE_CST) {
+                ibgda_quiet_with_cst<PROVIDER>(qp, true);
+            } else {
+                ibgda_quiet<PROVIDER>(qp);
+            }
+        }
     }
 
     // Match this up with the new qp addition APIs.
-    if (index_in_scope < scope_size) {
-        for (uint32_t i = index_in_scope; i < nrcs * npes; i += scope_size) {
-            int qp_idx = i % nrcs;
-            int pe_idx = (i / nrcs) + start_pe;
-            if (pe_idx == nvshmemi_device_state_d.mype &&
-                nvshmemi_device_state_d.provider_type != NIC_PROVIDER_TROCE) {
+    // RC QPs are laid out QP-major (qp_idx * total_npes + pe_idx), so traverse in
+    // QP-major order for contiguous accesses across threads and balanced per-wave work.
+    const uint32_t total_npes = (uint32_t)nvshmemi_device_state_d.npes;
+    const uint32_t total_rcs = nrcs * (uint32_t)npes;
+    for (uint32_t i = index_in_scope; i < total_rcs; i += scope_size) {
+        uint32_t qp_idx = i / (uint32_t)npes;
+        int pe_idx = (int)(i % (uint32_t)npes) + start_pe;
+        if constexpr (PROVIDER != NIC_PROVIDER_TROCE) {
+            if (pe_idx == nvshmemi_device_state_d.mype) {
                 continue;
             }
-            if (pe_idx < start_pe || pe_idx >= start_pe + npes) {
-                continue;
-            }
-
-            if (qp_handle == NULL) {
-                qp = &state->globalmem.rcs[qp_idx * nvshmemi_device_state_d.npes + pe_idx];
-            } else {
-                qp = &state->globalmem.rcs[qp_handle[qp_idx] + pe_idx];
-            }
-            ibgda_quiet_with_cst(qp, enforce_cst);
         }
+
+        if (qp_handle == NULL) {
+            qp = &state->globalmem.rcs[qp_idx * total_npes + (uint32_t)pe_idx];
+        } else {
+            qp = &state->globalmem.rcs[qp_handle[qp_idx] + pe_idx];
+        }
+        if constexpr (ENFORCE_CST) {
+            ibgda_quiet_with_cst<PROVIDER>(qp, true);
+        } else {
+            ibgda_quiet<PROVIDER>(qp);
+        }
+    }
+}
+
+template <threadgroup_t SCOPE>
+__device__ NVSHMEMI_DEVICE_ALWAYS_INLINE void nvshmemi_ibgda_qp_quiet(
+    bool enforce_cst, int pe_hint, nvshmemx_qp_handle_t *qp_handle, int num_qps) {
+    uint32_t index_in_scope = nvshmemi_thread_id_in_threadgroup<SCOPE>();
+    uint32_t scope_size = nvshmemi_threadgroup_size<SCOPE>();
+
+    scope_size =
+        scope_size > IBGDA_MAX_THREADS_PER_QUIET ? IBGDA_MAX_THREADS_PER_QUIET : scope_size;
+    if (index_in_scope >= scope_size) {
+        return;
+    }
+
+    switch (nvshmemi_device_state_d.provider_type) {
+        case NIC_PROVIDER_EIC:
+            nvshmemi_ibgda_qp_quiet_provider<NIC_PROVIDER_EIC, false>(
+                index_in_scope, scope_size, pe_hint, qp_handle, num_qps);
+            break;
+        case NIC_PROVIDER_MLX5:
+            if (enforce_cst) {
+                nvshmemi_ibgda_qp_quiet_provider<NIC_PROVIDER_MLX5, true>(
+                    index_in_scope, scope_size, pe_hint, qp_handle, num_qps);
+            } else {
+                nvshmemi_ibgda_qp_quiet_provider<NIC_PROVIDER_MLX5, false>(
+                    index_in_scope, scope_size, pe_hint, qp_handle, num_qps);
+            }
+            break;
+        case NIC_PROVIDER_TROCE:
+            if (enforce_cst) {
+                nvshmemi_ibgda_qp_quiet_provider<NIC_PROVIDER_TROCE, true>(
+                    index_in_scope, scope_size, pe_hint, qp_handle, num_qps);
+            } else {
+                nvshmemi_ibgda_qp_quiet_provider<NIC_PROVIDER_TROCE, false>(
+                    index_in_scope, scope_size, pe_hint, qp_handle, num_qps);
+            }
+            break;
+        default:
+            assert(0 && "unsupported IBGDA provider");
+            break;
     }
 }
 
