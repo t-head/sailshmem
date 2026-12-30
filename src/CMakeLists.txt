@@ -842,6 +842,9 @@ set(INC_EXPORTS
     non_abi/device/coll/utils.cuh
     non_abi/device/wait/nvshmemi_wait_until_apis.cuh
     non_abi/device/pt-to-pt/ibgda_device.cuh
+    non_abi/device/pt-to-pt/ibgda_device_mlx5.cuh
+    non_abi/device/pt-to-pt/ibgda_device_troce.cuh
+    non_abi/device/pt-to-pt/ibgda_troce_device.h
     non_abi/device/pt-to-pt/ibgda_device_eic.cuh
     non_abi/device/pt-to-pt/eic_dev.h
     non_abi/device/pt-to-pt/gdaki_device.cuh
