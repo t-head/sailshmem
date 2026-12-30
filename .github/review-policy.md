@@ -9,12 +9,27 @@ gate waits for an eligible account. An existing classification survives later
 pushes. Retargeting the PR starts a new classification. Manage additional
 requests and cancellations in the **Reviewers** sidebar.
 
-**sailSHMEM Review Gate** requires every invited roster member to approve the
-current commit. The minimum coverage is two distinct roster members, including
-an invited Maintainer from any module. An eligible author who maintains an
-affected module covers the Maintainer slot. At least one other member must
-approve. Reviewers who only approved an older commit are invited again. For a
-stalled gate, run **Refresh sailSHMEM review gate** on `main` with the PR number.
+**sailSHMEM Review Gate** requires two distinct members of the module roster
+with Write access. Invitations determine who receives a review request.
+Other eligible members can also review. A Maintainer from any module must
+approve the current commit, and one other member must approve. If the author
+has Write access and maintains an affected module, the author covers the
+Maintainer slot and one other eligible member must approve the current commit.
+
+After a push, an earlier approval can still count toward the pair. This
+includes an approval that GitHub automatically dismissed on a recorded push.
+Manual dismissals never count. The latest decision from each reviewer wins.
+An outstanding request for changes from any eligible member blocks the gate
+until that reviewer approves or the review is dismissed.
+
+For example, if a Maintainer and a Reviewer approve and the author pushes
+another commit, the Maintainer can confirm it without another review from
+the Reviewer. GitHub's separate branch rules still apply.
+
+The **Module review** comment lists the affected modules, assignments,
+current and retained approvals, and remaining requirements. The workflow
+updates the same comment as reviews change. To refresh a stalled gate, run
+**Refresh sailSHMEM review gate** on `main` with the PR number.
 
 The trusted workflow resets the status when it receives a PR or review event,
 before waiting for the reviewer assignment queue. Roster changes refresh open
