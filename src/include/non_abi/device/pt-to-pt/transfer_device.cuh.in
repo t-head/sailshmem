@@ -241,7 +241,8 @@ sailshmemi_transfer_rma_nbi_with_ep_hint(void *rptr, void *lptr, size_t bytes, i
     switch (nvshmemi_device_state_d.selected_device_transport) {
 #ifdef NVSHMEM_IBGDA_SUPPORT
         case NVSHMEMI_DEVICE_TRANSPORT_TYPE_IBGDA:
-            nvshmemi_ibgda_rma_nbi<SCOPE, channel_op>(rptr, lptr, bytes, pe, static_cast<nvshmemx_qp_handle_t>(ep_idx));
+            nvshmemi_ibgda_rma_nbi<SCOPE, channel_op>(rptr, lptr, bytes, pe,
+                                                     ibgda_qp_from_ep(ep_idx));
             break;
 #endif
 #ifdef NVSHMEM_GPUNETIO_SUPPORT
@@ -342,7 +343,7 @@ NVSHMEMI_TRANSFER_STATIC NVSHMEMI_TRANSFER_INLINE __device__ void sailshmemi_tra
     switch (nvshmemi_device_state_d.selected_device_transport) {
 #ifdef NVSHMEM_IBGDA_SUPPORT
         case NVSHMEMI_DEVICE_TRANSPORT_TYPE_IBGDA:
-            nvshmemi_ibgda_amo_nonfetch<T>(rptr, value, pe, op, static_cast<nvshmemx_qp_handle_t>(ep_idx));
+            nvshmemi_ibgda_amo_nonfetch<T>(rptr, value, pe, op, ibgda_qp_from_ep(ep_idx));
             break;
 #endif
 #ifdef NVSHMEM_GPUNETIO_SUPPORT

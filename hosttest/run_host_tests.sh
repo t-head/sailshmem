@@ -30,6 +30,7 @@ suites=(
     ibrc/run_ibrc_first_proxy_test.sh
     ibgda/run_ibgda_mtu_test.sh
     ibgda/run_ibgda_descriptor_test.sh
+    ibgda/run_ibgda_with_ep_test.sh
     ibgda/run_control_alloc_test.sh
 )
 

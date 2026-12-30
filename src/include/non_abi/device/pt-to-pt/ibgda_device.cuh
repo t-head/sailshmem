@@ -589,6 +589,22 @@ __device__ NVSHMEMI_STATIC NVSHMEMI_DEVICE_ALWAYS_INLINE nvshmemi_ibgda_device_q
     return &state->globalmem.dcis[idx];
 }
 
+/* with_ep takes a zero-based endpoint. Explicit RC handles are row offsets,
+ * and ibgda_get_rc adds the destination PE. Keep automatic selection (-1)
+ * and fixed endpoints within the default pool covered by fence and quiet. */
+__device__ NVSHMEMI_STATIC NVSHMEMI_DEVICE_ALWAYS_INLINE nvshmemx_qp_handle_t
+ibgda_qp_from_ep(int ep_idx) {
+    if (ep_idx == -1 || !ibgda_is_rc_enabled()) return NVSHMEMX_QP_DEFAULT;
+
+    auto *state = ibgda_get_state();
+    const int num_eps = state->num_default_rc_per_pe * state->num_devices_initialized;
+    if (unlikely(ep_idx < 0 || ep_idx >= num_eps)) {
+        __trap();
+        return NVSHMEMX_QP_DEFAULT;
+    }
+    return ep_idx * nvshmemi_device_state_d.npes;
+}
+
 __device__ NVSHMEMI_STATIC NVSHMEMI_DEVICE_ALWAYS_INLINE nvshmemi_ibgda_device_qp_t *ibgda_get_rc(
     int pe, bool *out_shared_among_ctas, nvshmemx_qp_handle_t qp_index = NVSHMEMX_QP_DEFAULT) {
     CONSTANT_ADDRESS_SPACE nvshmemi_ibgda_device_state_t *state = ibgda_get_state();
