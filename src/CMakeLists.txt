@@ -820,6 +820,7 @@ set(INC_EXPORTS
     device_host/nvshmem_proxy_channel.h
     device_host/nvshmem_types.h
     device_host_transport/nvshmem_common_transport.h
+    device_host_transport/troce_masked_atomic.h
     device_host_transport/nvshmem_proxy_protocol.h
     non_abi/device/common/nvshmemi_common_device.cuh
     non_abi/device/threadgroup/nvshmemi_common_device_defines.cuh
@@ -945,6 +946,7 @@ set(TRANSPORT_INC_EXPORTS
     device_host_transport/nvshmem_common_ibgda.h
     device_host_transport/nvshmem_common_gpunetio.h
     device_host_transport/nvshmem_common_transport.h
+    device_host_transport/troce_masked_atomic.h
     device_host_transport/nvshmem_constants.h
     internal/bootstrap_host_transport/nvshmemi_bootstrap_defines.h
     internal/host/scope_guard.h
@@ -974,6 +976,7 @@ set(TRANSPORT_EXPORTS
     common/transport_gdr_common.h
     common/transport_ib_common.cpp
     common/transport_ib_common.h
+    common/troce_version.h
     common/transport_mlx5_common.cpp
     common/transport_mlx5_common.h
     ibdevx/ibdevx.cpp
@@ -994,6 +997,7 @@ set(TRANSPORT_EXPORTS
     ibrc/ibrc_mlx5.cpp
     ibrc/ibrc_eic.cpp
     ibrc/ibrc_troce.cpp
+    ibrc/ibrc_troce_atomic.h
     ibrc/ibrc_nic_ops.h
     libfabric/libfabric.cpp
     libfabric/libfabric.h
@@ -1313,3 +1317,8 @@ add_custom_target(package_src_target
     DEPENDS build_bindings_cybind build_bindings_numbast build_bindings_cute
     VERBATIM
 )
+
+option(NVSHMEM_BUILD_TROCE_TESTS "Enable standalone TROCE atomic test targets" OFF)
+if(NVSHMEM_BUILD_TROCE_TESTS)
+  include(../test/unit/host/troce/targets.cmake)
+endif()

@@ -91,6 +91,7 @@ struct nvshmemt_ib_common_ep_handle {
     uint32_t qpn;
     uint16_t lid;
     enum ibv_mtu mtu;
+    uint32_t troce_masked;  // Former alignment gap before spn.
     // GID routing
     uint64_t spn;
     uint64_t iid;

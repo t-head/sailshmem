@@ -8,6 +8,7 @@
 #define _NVSHMEMI_IBGDA_DEVICE_TROCE_H_
 
 #include "ibgda_troce_device.h"
+#include "device_host_transport/troce_masked_atomic.h"
 
 /* Atomic support checks shared by all TROCE AMO entry points. */
 __device__ NVSHMEMI_STATIC NVSHMEMI_DEVICE_ALWAYS_INLINE const char *troce_ibgda_atomic_op_name(
@@ -69,14 +70,24 @@ __device__ NVSHMEMI_STATIC NVSHMEMI_DEVICE_ALWAYS_INLINE void troce_ibgda_unsupp
 }
 
 template <typename T, bool is_fetch>
-__device__ NVSHMEMI_STATIC NVSHMEMI_DEVICE_ALWAYS_INLINE bool troce_ibgda_check_atomic_support(
-    nvshmemi_amo_t op) {
-    if (unlikely(!troce_ibgda_atomic_is_supported(op, sizeof(T), is_fetch,
-                                                nvshmemi_is_float_type<T>()))) {
-        troce_ibgda_unsupported_atomic(op, sizeof(T), is_fetch, nvshmemi_is_float_type<T>());
-        return false;
+__device__ NVSHMEMI_STATIC NVSHMEMI_DEVICE_ALWAYS_INLINE bool troce_ibgda_prepare_atomic(
+    nvshmemi_amo_t op, T value, T compare, uint64_t raddr, size_t remaining,
+    troce_masked_atomic &args, bool &masked) {
+    constexpr bool fp = nvshmemi_is_float_type<T>();
+    masked = false;
+    if (likely(troce_amo_aligned(raddr, sizeof(T)) &&
+               remaining >= sizeof(T) && is_fetch == (op >= NVSHMEMI_AMO_FETCH))) {
+        if (ibgda_get_state()->troce_masked_atomics && op != NVSHMEMI_AMO_SIGNAL &&
+            op != NVSHMEMI_AMO_SIGNAL_SET && op != NVSHMEMI_AMO_SIGNAL_ADD) {
+            uint64_t val = 0, cmp = 0;
+            memcpy(&val, &value, sizeof(T));
+            memcpy(&cmp, &compare, sizeof(T));
+            masked = troce_masked_operands(args, op, sizeof(T), fp, val, cmp);
+        }
+        if (masked || troce_ibgda_atomic_is_supported(op, sizeof(T), is_fetch, fp)) return true;
     }
-    return true;
+    troce_ibgda_unsupported_atomic(op, sizeof(T), is_fetch, fp);
+    return false;
 }
 
 __device__ NVSHMEMI_STATIC NVSHMEMI_DEVICE_ALWAYS_INLINE void *troce_ibgda_get_wqe_ptr(
@@ -403,68 +414,51 @@ troce_ibgda_write_rdma_write_inl_wqe_combine_warp(nvshmemi_ibgda_device_qp_t *qp
 __device__ NVSHMEMI_STATIC NVSHMEMI_DEVICE_ALWAYS_INLINE void troce_ibgda_write_atomic_wqe(
     nvshmemi_ibgda_device_qp_t *qp, const void *add_val, const void *comp_val, uint64_t laddr, __be32 lkey,
     uint64_t raddr, __be32 rkey, uint32_t bytes, uint16_t wqe_idx, nvshmemi_amo_t amo_op, bool need_cqe,
-    void **out_wqes) {
-    if (unlikely(bytes != 8)) {
-        troce_ibgda_unsupported_atomic(amo_op, bytes, amo_op >= NVSHMEMI_AMO_FETCH, false);
-        return;
-    }
-    ibgda_troce_ctrl_seg_t ctrl_seg = {0};
-    ibgda_troce_wqe_raddr_seg_t raddr_seg = {0};
-    ibgda_troce_wqe_atomic_seg_t atomic_seg = {0};
-    ibgda_troce_wqe_data_seg_t data_seg = {0};
-
+    void **out_wqes, const troce_masked_atomic *masked = nullptr) {
+    ibgda_troce_ctrl_seg_t ctrl_seg = {};
+    ibgda_troce_wqe_raddr_seg_t raddr_seg = {};
+    ibgda_troce_wqe_data_seg_t data_seg = {};
     uint8_t troce_opcode;
-    uint64_t val64 = add_val ? *reinterpret_cast<const uint64_t*>(add_val) : 0;
-    uint64_t comp64 = comp_val ? *reinterpret_cast<const uint64_t*>(comp_val) : 0;
-
-    switch (amo_op) {
-        case NVSHMEMI_AMO_FETCH: {
-            troce_opcode = TROCE_OPCODE_ATOMIC_FA;
-            atomic_seg.swap_or_add_dat = 0;
-            break;
-        }
-        case NVSHMEMI_AMO_INC:
-        case NVSHMEMI_AMO_FETCH_INC:
-        case NVSHMEMI_AMO_ADD:
-        case NVSHMEMI_AMO_FETCH_ADD:
-        case NVSHMEMI_AMO_SIGNAL_ADD: {
-            troce_opcode = TROCE_OPCODE_ATOMIC_FA;
-            atomic_seg.swap_or_add_dat = HTOBE64(val64);
-            break;
-        }
-        case NVSHMEMI_AMO_COMPARE_SWAP: {
-            troce_opcode = TROCE_OPCODE_ATOMIC_CS;
-            atomic_seg.swap_or_add_dat = HTOBE64(val64);
-            atomic_seg.comp_dat = HTOBE64(comp64);
-            break;
-        }
-        default: {
+    uint64_t operands[4] = {};
+    unsigned planes = 2;
+    if (masked) {
+        troce_opcode = masked->cs ? TROCE_OPCODE_ATOMIC_MASKED_CS : TROCE_OPCODE_ATOMIC_MASKED_FA;
+        planes = masked->cs ? 4 : 2;
+        operands[0] = masked->swap_add;
+        operands[1] = masked->compare_limit;
+        operands[2] = masked->swap_mask;
+        operands[3] = masked->compare_mask;
+    } else {
+        // The legacy path is 64-bit only. SET and SIGNAL_SET use flush writes.
+        if (unlikely(bytes != 8)) {
             troce_ibgda_unsupported_atomic(amo_op, bytes, amo_op >= NVSHMEMI_AMO_FETCH, false);
             return;
         }
+        troce_opcode = amo_op == NVSHMEMI_AMO_COMPARE_SWAP ? TROCE_OPCODE_ATOMIC_CS
+                                                          : TROCE_OPCODE_ATOMIC_FA;
+        if (amo_op != NVSHMEMI_AMO_FETCH) memcpy(&operands[0], add_val, 8);
+        if (amo_op == NVSHMEMI_AMO_COMPARE_SWAP) memcpy(&operands[1], comp_val, 8);
     }
 
-    ibgda_troce_ctrl_seg_t *ctrl_seg_ptr = (ibgda_troce_ctrl_seg_t *)out_wqes[0];
-    ibgda_troce_wqe_raddr_seg_t *raddr_seg_ptr = (ibgda_troce_wqe_raddr_seg_t *)((uintptr_t)ctrl_seg_ptr + sizeof(ibgda_troce_ctrl_seg_t));
-    bool skip = (wqe_idx + 1) % qp->tx_wq.nwqes == 0;
-    ibgda_troce_wqe_atomic_seg_t *atomic_seg_ptr = (ibgda_troce_wqe_atomic_seg_t *)((uintptr_t)raddr_seg_ptr + sizeof(ibgda_troce_wqe_raddr_seg_t));
-    void *wqe = (void *)((uintptr_t)atomic_seg_ptr + sizeof(ibgda_troce_wqe_atomic_seg_t));
-
-    size_t wqe_size = sizeof(ibgda_troce_ctrl_seg_t) + sizeof(ibgda_troce_wqe_raddr_seg_t) + sizeof(ibgda_troce_wqe_atomic_seg_t);
-    wqe += CALC_16B_PADDING_LEN(wqe_size);
-    ibgda_troce_wqe_data_seg_t *data_seg_ptr = skip ? (ibgda_troce_wqe_data_seg_t *)qp->tx_wq.wqe : (ibgda_troce_wqe_data_seg_t *)wqe;
+    // The 64-bit CS compare mask straddles the BB boundary. Use the two
+    // independently wrapped SQ pointers for both the operands and the SGE.
+    const unsigned header = sizeof(ctrl_seg) + sizeof(raddr_seg);
+    const unsigned end = header + planes * bytes;
+    const unsigned sge = end + CALC_16B_PADDING_LEN(end);
+    const unsigned wqe_size = DIV_ROUND_UP(sge + sizeof(data_seg), TROCE_SEND_WQE_BB);
+    uint32_t *ctrl_seg_ptr = (uint32_t *)out_wqes[0];
+    uint32_t *raddr_seg_ptr = ctrl_seg_ptr + sizeof(ctrl_seg) / 4;
+    uint32_t *data_seg_ptr = (uint32_t *)out_wqes[sge / TROCE_SEND_WQE_BB] +
+                             (sge % TROCE_SEND_WQE_BB) / 4;
 
     raddr_seg.raddr = HTOBE64(raddr);
     raddr_seg.rkey = rkey;
-    raddr_seg.len = HTOBE32(TROCE_ATOMIC_SIZE);
+    raddr_seg.len = HTOBE32(bytes);
 
-    data_seg.len = HTOBE32(TROCE_ATOMIC_SIZE);
+    data_seg.len = HTOBE32(bytes);
     data_seg.dw3.bs.lkey = BSWAP32(lkey);
     data_seg.dw3.value = HTOBE32(data_seg.dw3.value);
     data_seg.addr = HTOBE64(laddr);
-
-    wqe_size += sizeof(ibgda_troce_wqe_data_seg_t);
-    wqe_size = DIV_ROUND_UP(wqe_size, TROCE_SEND_WQE_BB);
 
     ctrl_seg.dw0.bs.qpn = (uint16_t)qp->qpn;
     ctrl_seg.dw0.bs.q_type = PAU_QTYPE_ROCE_SQ;
@@ -479,26 +473,30 @@ __device__ NVSHMEMI_STATIC NVSHMEMI_DEVICE_ALWAYS_INLINE void troce_ibgda_write_
 
     ctrl_seg.dw2.bs.local_sge_num = 1;
     ctrl_seg.dw2.value = HTOBE32(ctrl_seg.dw2.value);
-    ctrl_seg.pld_len = HTOBE32(TROCE_ATOMIC_SIZE);
+    ctrl_seg.pld_len = HTOBE32(bytes);
 
     uint32_t *dst = (uint32_t *)ctrl_seg_ptr;
     uint32_t *src = (uint32_t *)&ctrl_seg;
-    for (int i = 0; i < sizeof(*ctrl_seg_ptr) / sizeof(uint32_t); ++i)
+    for (int i = 0; i < sizeof(ctrl_seg) / sizeof(uint32_t); ++i)
         ibgda_store_relaxed(&dst[i], src[i]);
 
     dst = (uint32_t *)raddr_seg_ptr;
     src = (uint32_t *)&raddr_seg;
-    for (int i = 0; i < sizeof(*raddr_seg_ptr) / sizeof(uint32_t); ++i)
+    for (int i = 0; i < sizeof(raddr_seg) / sizeof(uint32_t); ++i)
         ibgda_store_relaxed(&dst[i], src[i]);
 
-    dst = (uint32_t *)atomic_seg_ptr;
-    src = (uint32_t *)&atomic_seg;
-    for (int i = 0; i < sizeof(*atomic_seg_ptr) / sizeof(uint32_t); ++i)
-        ibgda_store_relaxed(&dst[i], src[i]);
+    for (unsigned i = 0; i < planes; ++i) {
+        for (unsigned j = 0; j < bytes; j += 4) {
+            const unsigned off = header + i * bytes + j;
+            uint32_t *bb = (uint32_t *)out_wqes[off / TROCE_SEND_WQE_BB];
+            uint32_t word = operands[i] >> (8 * (bytes - 4 - j));
+            ibgda_store_relaxed(&bb[(off % TROCE_SEND_WQE_BB) / 4], HTOBE32(word));
+        }
+    }
 
     dst = (uint32_t *)data_seg_ptr;
     src = (uint32_t *)&data_seg;
-    for (int i = 0; i < sizeof(*data_seg_ptr) / sizeof(uint32_t); ++i)
+    for (int i = 0; i < sizeof(data_seg) / sizeof(uint32_t); ++i)
         ibgda_store_relaxed(&dst[i], src[i]);
 }
 
@@ -1286,7 +1284,6 @@ template <typename T>
 __device__ NVSHMEMI_DEVICE_ALWAYS_INLINE void troce_nvshmemi_ibgda_amo_nonfetch_impl(
     void *rptr, const T value, int pe, nvshmemi_amo_t op,
     nvshmemx_qp_handle_t qp_index = NVSHMEMX_QP_DEFAULT) {
-    if (!troce_ibgda_check_atomic_support<T, false>(op)) return;
 
     unsigned int amask = __activemask();
     int my_tid;
@@ -1321,7 +1318,12 @@ __device__ NVSHMEMI_DEVICE_ALWAYS_INLINE void troce_nvshmemi_ibgda_amo_nonfetch_
 
     ibgda_get_raddr_rkey((uint64_t)rptr, pe, pe, &raddr, &rkey, &rchunk_size, qp->dev_idx);
 
-    int num_wqes_per_cmd = troce_ibgda_atomic_wqe_count(op);
+    troce_masked_atomic args;
+    bool masked;
+    if (!troce_ibgda_prepare_atomic<T, false>(op, value, T{}, raddr, rchunk_size, args, masked))
+        return;
+    int num_wqes_per_cmd = masked ? (sizeof(T) == 4 && !args.cs ? 1 : 2)
+                                  : troce_ibgda_atomic_wqe_count(op);
 
     const bool need_additional_wqe = (num_wqes_per_cmd > 1);
 
@@ -1344,13 +1346,13 @@ __device__ NVSHMEMI_DEVICE_ALWAYS_INLINE void troce_nvshmemi_ibgda_amo_nonfetch_
     bool signal_completion = need_cqe ? true : false;
 
     {
-        if (num_wqes_per_cmd == 1) {
+        if (!masked && num_wqes_per_cmd == 1) {
             troce_ibgda_write_set_wqe(qp, &value, raddr, rkey, sizeof(T),
                                        my_wqe_idx, need_cqe, wqe_ptrs);
         } else {
-            troce_ibgda_write_atomic_wqe(qp, &value, NULL, (uint64_t)qp->ibuf.buf,
-                                                          qp->ibuf.lkey, raddr, rkey, sizeof(T),
-                                                          my_wqe_idx, op, need_cqe, wqe_ptrs);
+            troce_ibgda_write_atomic_wqe(qp, &value, NULL, (uint64_t)qp->ibuf.buf, qp->ibuf.lkey,
+                                         raddr, rkey, sizeof(T), my_wqe_idx, op, need_cqe,
+                                         wqe_ptrs, masked ? &args : nullptr);
         }
     }
 
@@ -1392,7 +1394,6 @@ __device__ NVSHMEMI_DEVICE_ALWAYS_INLINE T
 troce_nvshmemi_ibgda_amo_fetch_impl(void *rptr, const T value, const T compare, int pe, nvshmemi_amo_t op,
                               nvshmemx_qp_handle_t qp_index = NVSHMEMX_QP_DEFAULT) {
     op = troce_ibgda_fetch_op(op, value);
-    if (!troce_ibgda_check_atomic_support<T, true>(op)) return T{};
 
     unsigned int amask = __activemask();
     int my_tid;
@@ -1429,7 +1430,12 @@ troce_nvshmemi_ibgda_amo_fetch_impl(void *rptr, const T value, const T compare, 
 
     ibgda_get_raddr_rkey((uint64_t)rptr, pe, pe, &raddr, &rkey, &rchunk_size, qp->dev_idx);
 
-    int num_wqes_per_cmd = troce_ibgda_atomic_wqe_count(op);
+    troce_masked_atomic args;
+    bool masked;
+    if (!troce_ibgda_prepare_atomic<T, true>(op, value, compare, raddr, rchunk_size, args, masked))
+        return T{};
+    int num_wqes_per_cmd = masked ? (sizeof(T) == 4 && !args.cs ? 1 : 2)
+                                  : troce_ibgda_atomic_wqe_count(op);
 
     const bool need_additional_wqe = (num_wqes_per_cmd > 1);
 
@@ -1461,8 +1467,8 @@ troce_nvshmemi_ibgda_amo_fetch_impl(void *rptr, const T value, const T compare, 
     {
         bool need_cqe = !need_additional_wqe && (my_tid == tg_size - 1);
         troce_ibgda_write_atomic_wqe(qp, &value, &compare, laddr, lkey, raddr,
-                                                          rkey, sizeof(T), my_wqe_idx, op, need_cqe,
-                                                          wqe_ptrs);
+                                     rkey, sizeof(T), my_wqe_idx, op, need_cqe,
+                                     wqe_ptrs, masked ? &args : nullptr);
     }
 
     if (can_coalesce_warp) nvshmemi_threadgroup_sync<NVSHMEMI_THREADGROUP_WARP>();
@@ -1490,7 +1496,8 @@ troce_nvshmemi_ibgda_amo_fetch_impl(void *rptr, const T value, const T compare, 
     if (can_coalesce_warp) nvshmemi_threadgroup_sync<NVSHMEMI_THREADGROUP_WARP>();
 
     ret = READ_ONCE(*(T *)laddr);
-    ret = nvshmemi_bswap32_if_4byte(ret);
+    // TROCE masked atomics return both widths in host byte order.
+    if (!masked) ret = nvshmemi_bswap32_if_4byte(ret);
 
     if (can_coalesce_warp) nvshmemi_threadgroup_sync<NVSHMEMI_THREADGROUP_WARP>();
 
