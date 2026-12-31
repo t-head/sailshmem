@@ -1,0 +1,23 @@
+{
+  "data": {
+    "base": "main",
+    "affected": [
+      "checkin",
+      "transport-ibgda",
+      "transport-ibrc",
+      "transport-other",
+      "build",
+      "other"
+    ],
+    "defaults": [
+      333302477,
+      359605308,
+      333277982
+    ],
+    "chosen": {
+      "checkin": 359605308,
+      "transport-ibgda": 333277982
+    }
+  },
+  "signature": "874e9bdf4bf1e5f27ed5d2a7123a55c518c1e86f180e6af280554e1ed125e28c"
+}
