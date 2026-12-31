@@ -418,7 +418,8 @@ typedef struct {
     void *extra;
     nvshmemi_ibgda_device_type_t device_type;
     uint8_t has_write_imm_recv_qps;
-    uint8_t reserved[NVSHMEMI_IBGDA_STATE_PADDING_V2 - 2];
+    uint8_t troce_masked_atomics;
+    uint8_t reserved[NVSHMEMI_IBGDA_STATE_PADDING_V2 - 3];
 } nvshmemi_ibgda_device_state_v2;
 static_assert(sizeof(nvshmemi_ibgda_device_state_v2) == 8384,
               "ibgda_device_state_v2 must be 8384 bytes.");

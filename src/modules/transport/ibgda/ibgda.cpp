@@ -10,6 +10,7 @@
 
 #include "ibgda_internal.h"
 #include "ibgda_nic_ops.h"
+#include "troce_version.h"
 
 // CPU cannot dereference next
 static std::vector<struct ibgda_device_local_only_mhandle_cache> ibgda_device_local_only_mhandles;
@@ -1654,6 +1655,9 @@ static int ibgda_setup_rc_endpoints(nvshmemt_ibgda_state_t *ibgda_state,
     int num_rc_eps = num_eps_per_pe * n_pes;
     struct ibgda_rc_handle *local_rc_handles = NULL;
     struct ibgda_rc_handle *peer_ep_handles = NULL;
+    const uint32_t masked = device->is_troce && !ibgda_state->common.options->DISABLE_IB_NATIVE_ATOMICS
+                                ? troce_masked_capability(device->common_device.device_attr)
+                                : 0;
     int rc_first_index = device->rc.num_eps_per_pe * n_pes;
     int global_rc_first_index = ibgda_state->cur_qp_index;
 
@@ -1702,6 +1706,7 @@ static int ibgda_setup_rc_endpoints(nvshmemt_ibgda_state_t *ibgda_state,
             NVSHMEMI_NZ_ERROR_JMP(status, NVSHMEMX_ERROR_INTERNAL, out,
                                   "ibgda_create_rc failed on RC #%d.", global_mapped_i);
 
+            local_rc_handles[local_mapped_i].troce_masked = masked;
             status = ibgda_get_rc_handle(&local_rc_handles[local_mapped_i],
                                          device->rc.eps[mapped_i], device);
             NVSHMEMI_NZ_ERROR_JMP(status, NVSHMEMX_ERROR_INTERNAL, out,
@@ -1712,6 +1717,20 @@ static int ibgda_setup_rc_endpoints(nvshmemt_ibgda_state_t *ibgda_state,
     status = t->boot_handle->alltoall((void *)local_rc_handles, (void *)peer_ep_handles,
                                       sizeof(*local_rc_handles) * num_eps_per_pe, t->boot_handle);
     NVSHMEMI_NZ_ERROR_JMP(status, NVSHMEMX_ERROR_INTERNAL, out, "alltoall of rc failed.");
+
+    // All selected RC paths must agree, including later explicit QPs. Never
+    // add a conditional collective that an older plugin would not enter.
+    if (device->is_troce) {
+        static_assert(sizeof(ibgda_rc_handle) == 32 && offsetof(ibgda_rc_handle, spn) == 16,
+                      "RC handle ABI changed");
+        auto *state = static_cast<nvshmemi_ibgda_device_state_t *>(t->type_specific_shared_state);
+        bool enabled = masked == TROCE_MASKED_V1;
+        for (int i = 0; i < num_rc_eps; ++i)
+            enabled = troce_masked_agreed(enabled, peer_ep_handles[i].troce_masked);
+        state->troce_masked_atomics = enabled && (!global_rc_first_index || state->troce_masked_atomics);
+        INFO(ibgda_state->common.log_level, "TROCE IBGDA masked local=%d negotiated=%d",
+             masked != 0, state->troce_masked_atomics);
+    }
 
     for (int i = 0; i < num_eps_per_pe; ++i) {
         for (int j = 0; j < n_pes; ++j) {

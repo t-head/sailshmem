@@ -46,6 +46,8 @@
 #endif
 #include "transport_ib_common.h"
 #include "ibrc_nic_ops.h"
+#include "ibrc_troce_atomic.h"
+#include "troce_version.h"
 #include "nic_provider.h"
 
 #ifdef NVSHMEM_X86_64
@@ -139,6 +141,7 @@ struct ibrc_send_cq {
 struct ibrc_device {
     struct nvshmemt_ib_common_device common_device;
     nic_provider_type_t provider_type;
+    uint32_t troce_masked;
     bool multi_path_supported;
     // bpool information
     struct ibv_srq *srq;
@@ -460,10 +463,16 @@ static int ibrc_connect_endpoints(nvshmem_transport_t t, int *selected_dev_ids,
         int status = ensure_rq_buffer_pool_capacity(t, state, static_cast<int>(ep_count));
         if (status) return status;
     }
+    if (ibrc_ops->provider == NIC_PROVIDER_TROCE && !state->ep && num_selected_devs > 0) {
+        auto *device = static_cast<ibrc_device *>(state->devices) + state->dev_ids[selected_dev_ids[0]];
+        t->atomics_complete_on_quiet = device->troce_masked == TROCE_MASKED_V1;
+    }
     int status = nvshmemt_ib_common_connect_endpoints(t, selected_dev_ids, num_selected_devs,
                                                        out_qp_indices, num_qps);
     if (status || state->cst_ep) return status;
 
+    if (ibrc_ops->provider == NIC_PROVIDER_TROCE)
+        INFO(state->log_level, "TROCE IBRC masked negotiated=%d", t->atomics_complete_on_quiet);
     // Keep the one-time CST QP out of the per-peer data QP allocation sequence.
     return nvshmemt_ib_common_setup_cst_loopback(state->selected_dev_id, t);
 }
@@ -733,6 +742,17 @@ static int ep_connect(struct ibrc_ep *ep, struct nvshmemt_ib_common_ep_handle *e
     memset(&attr, 0, sizeof(struct ibv_qp_attr));
     attr.qp_state = IBV_QPS_RTR;
     attr.path_mtu = port_attr->active_mtu < ep_handle->mtu ? port_attr->active_mtu : ep_handle->mtu;
+    if (device->provider_type == NIC_PROVIDER_TROCE) {
+        static_assert(sizeof(nvshmemt_ib_common_ep_handle) == 32 &&
+                      offsetof(nvshmemt_ib_common_ep_handle, spn) == 16, "RC handle ABI changed");
+        // A late QP must not change the completion protocol already on the GPU.
+        if (ibrc_state->cst_ep && t->atomics_complete_on_quiet &&
+            ep_handle->troce_masked != TROCE_MASKED_V1)
+            return NVSHMEMX_ERROR_NOT_SUPPORTED;
+        if (!ibrc_state->cst_ep)
+            t->atomics_complete_on_quiet =
+                troce_masked_agreed(t->atomics_complete_on_quiet, ep_handle->troce_masked);
+    }
     attr.dest_qp_num = ep_handle->qpn;
     attr.rq_psn = 0;
 
@@ -861,6 +881,7 @@ int ep_get_handle(struct nvshmemt_ib_common_ep_handle *ep_handle, struct ibrc_ep
 
     ep_handle->lid = device->common_device.port_attr[ep->portid - 1].lid;
     ep_handle->qpn = ep->qp->qp_num;
+    ep_handle->troce_masked = device->troce_masked;
     ep_handle->mtu = device->common_device.port_attr[ep->portid - 1].active_mtu;
     /* Always store GID info so IB peers with GRH routing can exchange it. */
     ep_handle->spn = device->common_device.gid_info[ep->portid - 1].local_gid.global.subnet_prefix;
@@ -1740,6 +1761,7 @@ int nvshmemt_ibrc_amo(struct nvshmem_transport *tcurr, int pe, void * /*curetptr
     struct ibv_sge *sge;
     int op_id;
     struct ibrc_atomic_op op;
+    ibrc_troce_wr ext;
 
     int effective_qp_index = ibrc_resolve_qp_index(ibrc_state, qp_index);
     ep = (struct ibrc_ep *)nvshmemt_ib_common_get_ep_from_qp_index(tcurr,
@@ -1794,7 +1816,7 @@ int nvshmemt_ibrc_amo(struct nvshmem_transport *tcurr, int pe, void * /*curetptr
     }
     // if gdrcopy or cpu-accessible memory is available, use send-based atomics
     // to guarantee atomicity across different ops
-    if ((use_gdrcopy || use_cpu_atomics) && !is_egm) {
+    if ((use_gdrcopy || use_cpu_atomics) && !is_egm && !tcurr->atomics_complete_on_quiet) {
         ibrc_mem_handle_info_t *mem_handle_info;
 
         // assuming GDRCopy availability is uniform on all nodes
@@ -1822,6 +1844,35 @@ int nvshmemt_ibrc_amo(struct nvshmem_transport *tcurr, int pe, void * /*curetptr
         ep->ep_atomics_issued++;
         atomics_issued = atomics_issued + 1;
         TRACE(ibrc_state->log_level, "[%d] atomic issued : %lu \n", getpid(), atomics_issued);
+        goto post_op;
+    }
+
+    // Only the native path completes a fetch through the proxy quiet/CST
+    // protocol. Keep put-with-signal and software atomics on their own paths.
+    if (ibrc_ops->provider == NIC_PROVIDER_TROCE && tcurr->atomics_complete_on_quiet &&
+        verb.desc != NVSHMEMI_AMO_SIGNAL && verb.desc != NVSHMEMI_AMO_SIGNAL_SET &&
+        verb.desc != NVSHMEMI_AMO_SIGNAL_ADD) {
+        troce_masked_atomic a;
+        const auto size = bytesdesc.elembytes;
+        const auto addr = (uintptr_t)remote->remote_memdesc.ptr;
+        const bool fetch = verb.desc > NVSHMEMI_AMO_END_OF_NONFETCH;
+        if (!troce_amo_aligned(addr, size) || !remote->remote_memdesc.handle ||
+            (fetch && (!remote->retptr || !remote->ret_handle || (uintptr_t)remote->retptr % size)) ||
+            !troce_masked_operands(a, verb.desc, size, verb.is_float, remote->val, remote->cmp))
+            return NVSHMEMX_ERROR_INVALID_VALUE;
+        ext = {};
+        ext.wr = *sr;
+        sr = &ext.wr;
+        sr->send_flags = IBV_SEND_SIGNALED;
+        sr->wr.rdma.remote_addr = addr;
+        sr->wr.rdma.rkey = ((nvshmemt_ib_common_mem_handle *)remote->remote_memdesc.handle)->rkey;
+        sge->length = size;
+        sge->addr = (uintptr_t)(fetch ? remote->retptr : dummy_local_mem->ptr);
+        sge->lkey = fetch ? ((nvshmemt_ib_common_mem_handle *)remote->ret_handle)->lkey
+                          : dummy_local_mem->mr->lkey;
+        ibrc_troce_encode(ext, a, size);
+        TRACE(ibrc_state->log_level, "TROCE masked %s bytes=%d fetch=%d qp=%u pe=%d",
+              a.cs ? "CS" : "FA", size, fetch, ep->qp->qp_num, pe);
         goto post_op;
     }
 
@@ -2174,6 +2225,16 @@ int nvshmemt_init(nvshmem_transport_t *t, struct nvshmemi_hggc_fn_table *table, 
                                "IBRC selected unsupported or mixed NIC providers\n");
         }
         selected_provider = dev->provider_type;
+        if (selected_provider == NIC_PROVIDER_TROCE && use_ib_native_atomics && !use_gdrcopy) {
+            // SYSMEM and GDRCopy must keep their active-message return flags.
+            const char *heap = nvshmemi_getenv("HEAP_KIND", false);
+            if ((!heap || strcasecmp(heap, "SYSMEM")) &&
+                troce_masked_capability(dev->common_device.device_attr) == TROCE_MASKED_V1 &&
+                ibrc_troce_has_ext_wr(dev->common_device.context)) {
+                dev->troce_masked = TROCE_MASKED_V1;
+                transport->atomic_host_endian_min_size = 4;  // Both masked widths return host order.
+            }
+        }
         nvshmemt_ibrc_max_rd_atomic =
             std::min(nvshmemt_ibrc_max_rd_atomic, dev->common_device.device_attr.max_qp_rd_atom);
     }
